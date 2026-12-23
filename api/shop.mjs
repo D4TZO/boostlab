@@ -12,7 +12,7 @@ const catalog={
 };
 const env=process.env;
 const authReady=()=>Boolean(env.SUPABASE_URL&&env.SUPABASE_PUBLIC_KEY&&env.SUPABASE_SERVICE_ROLE_KEY);
-const testCheckout=()=>authReady()&&env.ENABLE_TEST_CHECKOUT==='true'&&env.STRIPE_SECRET_KEY?.startsWith('sk_test_')&&Boolean(env.STRIPE_WEBHOOK_SECRET)&&Boolean(env.SITE_URL);
+const testCheckout=()=>authReady()&&env.ENABLE_TEST_CHECKOUT==='true'&&/^(?:rk|sk)_test_/.test(env.STRIPE_SECRET_KEY||'')&&Boolean(env.STRIPE_WEBHOOK_SECRET)&&Boolean(env.SITE_URL);
 const db=()=>createClient(env.SUPABASE_URL,env.SUPABASE_SERVICE_ROLE_KEY,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});
 const stripe=()=>new Stripe(env.STRIPE_SECRET_KEY);
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
