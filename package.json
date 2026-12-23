@@ -1,0 +1,12 @@
+{
+  "name": "boostlab",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.49.4",
+    "stripe": "18.5.0"
+  }
+}
