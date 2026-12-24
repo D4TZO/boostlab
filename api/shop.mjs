@@ -34,6 +34,69 @@ function itemsFrom(input){
    return {id:i.id,name:p.name,quantity:i.quantity,unit_amount:Math.round(p.base*0.8)};
  });
 }
+
+const ticketFields='id,user_id,email,order_id,subject,status,created_at,updated_at,version';
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const validUuid=x=>typeof x==='string'&&uuid.test(x);
+function supportLink(value,kind){
+ try{const u=new URL(value);if(u.protocol!=='https:'||u.username||u.password||u.port||u.search||u.hash)return null;
+  if(kind==='discord'&&((u.hostname==='discord.gg'&&/^\/[A-Za-z0-9-]+\/?$/.test(u.pathname))||(u.hostname==='discord.com'&&/^\/invite\/[A-Za-z0-9-]+\/?$/.test(u.pathname))))return u.href;
+  if(kind==='telegram'&&u.hostname==='t.me'&&/^\/[A-Za-z0-9_+/-]+$/.test(u.pathname))return u.href;
+ }catch{}return null;
+}
+const supportLinks=()=>({discord:supportLink(env.SUPPORT_DISCORD_URL,'discord'),telegram:supportLink(env.SUPPORT_TELEGRAM_URL,'telegram')});
+function cleanText(value,min,max){if(typeof value!=='string')return null;const t=value.trim();return t.length>=min&&t.length<=max?t:null}
+async function supportAction(req,action,d,user){
+ if(!user.email||!user.email_confirmed_at)return fail('Confirm your email first',403);
+ const isOwner=adminUser(user);
+ if((action==='support-list'||action==='support-admin-list')&&req.method==='GET'){
+  const adminView=action==='support-admin-list';if(adminView&&!isOwner)return fail('Forbidden',403);
+  let q=d.from('support_tickets').select(ticketFields).order('updated_at',{ascending:false}).limit(100);
+  if(!adminView)q=q.eq('user_id',user.id);
+  return json({tickets:checked(await q)});
+ }
+ if(req.method!=='POST')return fail('Not found',404);
+ let p;try{p=await req.json()}catch{return fail('Invalid request',400)}
+ if(!p||typeof p!=='object'||Array.isArray(p))return fail('Invalid request',400);
+ if(action==='support-create'){
+  const subject=cleanText(p.subject,3,100),message=cleanText(p.message,3,2000);
+  if(!subject||!message)return fail('Enter a subject and message',400);
+  const orderId=p.orderId||null;
+  if(orderId){if(!validUuid(orderId))return fail('Invalid order',400);
+   const order=checked(await d.from('orders').select('id').eq('id',orderId).eq('user_id',user.id).maybeSingle());
+   if(!order)return fail('Invalid order',400);
+  }
+  const recent=await d.from('support_tickets').select('id',{count:'exact',head:true}).eq('user_id',user.id).gte('created_at',new Date(Date.now()-86400000).toISOString());
+  if(recent.error)throw Error('Database operation failed');
+  if(recent.count>=10)return fail('Daily ticket limit reached',429);
+  const now=new Date().toISOString();
+  const ticket=checked(await d.from('support_tickets').insert({user_id:user.id,email:user.email,order_id:orderId,subject,messages:[{sender:'customer',text:message,createdAt:now}]}).select('id').single());
+  return json({id:ticket.id},201);
+ }
+ if(!['support-ticket','support-reply','support-status'].includes(action))return fail('Not found',404);
+ if(!validUuid(p.id))return fail('Invalid ticket',400);
+ const adminView=p.asAdmin===true||action==='support-status';
+ if(adminView&&!isOwner)return fail('Forbidden',403);
+ let q=d.from('support_tickets').select(ticketFields+',messages').eq('id',p.id);
+ if(!adminView)q=q.eq('user_id',user.id);
+ const ticket=checked(await q.maybeSingle());if(!ticket)return fail('Ticket not found',404);
+ if(action==='support-ticket')return json({ticket});
+ let patch={updated_at:new Date().toISOString(),version:ticket.version+1};
+ if(action==='support-reply'){
+  const message=cleanText(p.message,1,2000);if(!message)return fail('Enter a message',400);
+  if(ticket.status==='closed')return fail('Ticket is closed',409);
+  if(ticket.messages.length>=100)return fail('Message limit reached; create a new ticket',409);
+  patch.messages=[...ticket.messages,{sender:adminView?'support':'customer',text:message,createdAt:patch.updated_at}];
+  if(adminView&&ticket.status==='open')patch.status='processing';
+ }else{
+  if(!['open','processing','closed'].includes(p.status))return fail('Invalid status',400);
+  patch.status=p.status;
+ }
+ const updated=checked(await d.from('support_tickets').update(patch).eq('id',ticket.id).eq('version',ticket.version).select('id').maybeSingle());
+ if(!updated)return fail('Ticket changed. Refresh and try again.',409);
+ return json({ok:true});
+}
+
 async function webhook(req){
  if(!testCheckout())return fail('Test payments are disabled',503);
  const signature=req.headers.get('stripe-signature');if(!signature)return fail('Missing signature',400);
@@ -57,13 +120,14 @@ export default {async fetch(req){
  const action=new URL(req.url).searchParams.get('action')||'config';
  try{
  if(action==='config'&&req.method==='GET'){
-  const ready=authReady();return json({authReady:ready,testCheckout:Boolean(testCheckout()),rankPricing,rankPriceDivisor,...(ready?{url:env.SUPABASE_URL,publicKey:env.SUPABASE_PUBLIC_KEY}:{})});
+  const ready=authReady();return json({authReady:ready,testCheckout:Boolean(testCheckout()),rankPricing,rankPriceDivisor,supportLinks:supportLinks(),...(ready?{url:env.SUPABASE_URL,publicKey:env.SUPABASE_PUBLIC_KEY}:{})});
  }
  if(action==='webhook'&&req.method==='POST')return await webhook(req);
  if(!authReady())return fail('Account backend is not configured',503);
  const token=req.headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1];if(!token)return fail('Sign in required',401);
  const d=db();const {data,error}=await d.auth.getUser(token);if(error||!data?.user)return fail('Invalid session',401);
  const user=data.user;
+ if(action.startsWith('support-'))return await supportAction(req,action,d,user);
  if(action==='me'&&req.method==='GET')return json({admin:adminUser(user)});
  if(action==='orders'&&req.method==='GET')return json({orders:checked(await d.from('orders').select(orderFields).eq('user_id',user.id).order('created_at',{ascending:false}).limit(100))});
  if(action==='admin-orders'&&req.method==='GET'){

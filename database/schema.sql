@@ -17,3 +17,24 @@ alter table public.orders enable row level security;
 revoke all on table public.orders from anon, authenticated;
 grant select,insert,update on table public.orders to service_role;
 create index if not exists orders_user_created on public.orders(user_id,created_at desc);
+
+-- Server-only support tickets; customer/admin authorization is enforced by the verified API.
+create table public.support_tickets (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id),
+  email text not null,
+  order_id uuid references public.orders(id),
+  subject text not null check (char_length(btrim(subject)) between 3 and 100),
+  messages jsonb not null check (jsonb_typeof(messages)='array' and jsonb_array_length(messages) between 1 and 100),
+  status text not null default 'open' check(status in ('open','processing','closed')),
+  version integer not null default 1 check(version>0),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+alter table public.support_tickets enable row level security;
+revoke all on table public.support_tickets from public, anon, authenticated, service_role;
+grant select,insert,update on table public.support_tickets to service_role;
+create index support_tickets_user_updated on public.support_tickets(user_id,updated_at desc);
+create index support_tickets_user_created on public.support_tickets(user_id,created_at desc);
+create index support_tickets_status_updated on public.support_tickets(status,updated_at desc);
+create index support_tickets_order_id on public.support_tickets(order_id);
