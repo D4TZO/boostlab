@@ -21,7 +21,7 @@ const stripe=()=>new Stripe(env.STRIPE_SECRET_KEY);
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const fail=(msg,status)=>json({error:msg},status);
 const adminUser=user=>Boolean(env.ADMIN_USER_ID)&&user.id===env.ADMIN_USER_ID;
-const orderFields='id,user_id,email,items,amount_cents,currency,payment_status,fulfillment_status,created_at';
+const orderFields='id,user_id,email,items,amount_cents,currency,payment_status,fulfillment_status,created_at,details';
 function checked(result){if(result.error)throw new Error('Database operation failed');return result.data}
 function itemsFrom(input){
  if(!Array.isArray(input)||input.length<1||input.length>6)throw Error('Invalid cart');
@@ -145,9 +145,15 @@ export default {async fetch(req){
  if(action==='checkout'&&req.method==='POST'){
   if(!testCheckout())return fail('Test checkout is disabled',503);
   if(!user.email||!user.email_confirmed_at)return fail('Confirm your email first',403);
-  let items;try{items=itemsFrom((await req.json()).items)}catch{return fail('Invalid cart',400)}
+  let items,p;try{p=await req.json();items=itemsFrom(p.items)}catch{return fail('Invalid cart',400)}
+  const input=p.details;
+  if(!input||typeof input!=='object'||Array.isArray(input))return fail('Enter order details',400);
+  const nickname=cleanText(input.nickname,2,80),contact=cleanText(input.contact,1,160),platform=cleanText(input.platform,1,30);
+  const notes=typeof input.notes==='string'?input.notes.trim():null;
+  if(!nickname||!contact||!['PC','PlayStation','Xbox','Switch','Other'].includes(platform)||notes===null||notes.length>500)return fail('Invalid order details',400);
+  const details={nickname,contact,platform,notes};
   const amount=items.reduce((sum,i)=>sum+i.unit_amount*i.quantity,0),id=randomUUID(),origin=new URL(env.SITE_URL).origin;
-  checked(await d.from('orders').insert({id,user_id:user.id,email:user.email,items,amount_cents:amount,currency:'eur'}));
+  checked(await d.from('orders').insert({id,user_id:user.id,email:user.email,items,details,amount_cents:amount,currency:'eur'}));
   const s=await stripe().checkout.sessions.create({mode:'payment',customer_email:user.email,client_reference_id:user.id,metadata:{order_id:id},line_items:items.map(i=>({quantity:i.quantity,price_data:{currency:'eur',unit_amount:i.unit_amount,product_data:{name:i.name+' (test package)'}}})),success_url:origin+'/?checkout=success',cancel_url:origin+'/?checkout=cancel'}, {idempotencyKey:id});
   checked(await d.from('orders').update({stripe_session_id:s.id}).eq('id',id));
   if(!s.url)return fail('Could not start checkout',502);
