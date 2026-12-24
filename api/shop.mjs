@@ -22,7 +22,37 @@ const rankDivisor=p=>32600*0.8/p.rankTotalCents;
 const partyMultiplier=p=>1+p.partyPercent/100;
 const reloadMultiplier=p=>1-p.reloadDiscount/100;
 async function loadPricing(d){const row=checked(await d.from('store_pricing').select('settings,version').eq('id',1).single());const settings=validatePricing(row.settings);if(!settings)throw Error('Invalid stored pricing');return {settings,version:row.version}}
-function pricingView(row){const p=row.settings;return {pricing:p,pricingVersion:row.version,rankPricing,rankPriceDivisor:rankDivisor(p),rankPartyMultiplier:partyMultiplier(p),rankReloadMultiplier:reloadMultiplier(p)}}
+const questTypes=[
+ {id:'daily',name:'Daily quest',base:199,max:10,target:true},
+ {id:'weekly',name:'Weekly quest',base:299,max:10,target:true},
+ {id:'story',name:'Story quest',base:399,max:10,target:true},
+ {id:'event',name:'Event / seasonal quest',base:399,max:10,target:true},
+ {id:'daily-pack',name:'Daily quest set (1 day)',base:699,max:7,target:false},
+ {id:'weekly-pack',name:'Weekly quest set (1 week)',base:1999,max:4,target:false},
+ {id:'victory',name:'Victory Royale',base:599,max:20,target:false},
+ {id:'battle-pass',name:'Battle Pass progress (10 levels)',base:499,max:10,target:false}
+];
+function questOptions(pricing){
+ return questTypes.map(({base,...q})=>{const baseCents=Math.max(1,Math.round(pricing.services['fn-quests']*base/599));return {...q,baseCents,unit_amount:Math.round(baseCents*0.8)}});
+}
+const questModes={'battle-royale':'Battle Royale','zero-build':'Zero Build','reload':'Reload'};
+function questItem(i,p,pricing){
+ if(i.quantity!==1||!Object.hasOwn(questModes,i.questMode)||!Array.isArray(i.quests)||i.quests.length<1||i.quests.length>8)throw Error('Choose quest options');
+ const options=questOptions(pricing);
+ const seen=new Set();
+ const quests=i.quests.map(q=>{
+  const option=options.find(o=>o.id===q?.type);
+  if(!option||seen.has(option.id)||!Number.isInteger(q.quantity)||q.quantity<1||q.quantity>option.max)throw Error('Invalid quest option');
+  seen.add(option.id);
+  if(q.target!==undefined&&typeof q.target!=='string')throw Error('Invalid quest name');
+  const target=(q.target||'').trim();
+  if(target.length>300||(option.target&&target.length<3))throw Error('Enter exact quest names');
+  return {type:option.id,name:option.name,quantity:q.quantity,target,unit_amount:option.unit_amount};
+ });
+ const unit_amount=quests.reduce((sum,q)=>sum+q.unit_amount*q.quantity,0);
+ return {id:i.id,name:p.name+' · '+questModes[i.questMode],quantity:1,questMode:i.questMode,quests,unit_amount};
+}
+function pricingView(row){const p=row.settings;return {pricing:p,pricingVersion:row.version,questOptions:questOptions(p),rankPricing,rankPriceDivisor:rankDivisor(p),rankPartyMultiplier:partyMultiplier(p),rankReloadMultiplier:reloadMultiplier(p)}}
 function discordWebhook(){
  try{const u=new URL(env.DISCORD_ORDER_WEBHOOK_URL);if(u.origin!=='https://discord.com'||u.username||u.password||u.search||u.hash||!/^\/api\/webhooks\/\d{15,25}\/[A-Za-z0-9_-]+$/.test(u.pathname))return null;u.searchParams.set('wait','true');return u.href}catch{return null}
 }
@@ -60,6 +90,7 @@ function itemsFrom(input,pricing){
    seen.add(i.id);
    const p=catalog[i.id];
    if(i.id==='fn-rank'){if(i.quantity!==1)throw Error('Invalid rank quantity');const boostMethod=i.boostMethod===undefined?'account':i.boostMethod;const rankMode=i.rankMode===undefined?'battle-royale':i.rankMode;if(!['battle-royale','reload'].includes(rankMode))throw Error('Invalid rank mode');const unit_amount=rankQuote(i.from,i.to,boostMethod,rankMode,pricing);return {id:i.id,name:p.name+' · '+(rankMode==='reload'?'Reload':'Battle Royale')+' · '+i.from+' → '+i.to+' · '+(boostMethod==='party'?'Party boost':'On-account boost'),from:i.from,to:i.to,rankMode,boostMethod,quantity:1,unit_amount};}
+   if(i.id==='fn-quests')return questItem(i,p,pricing);
    return {id:i.id,name:p.name,quantity:i.quantity,unit_amount:Math.round(pricing.services[i.id]*0.8)};
  });
 }
@@ -281,4 +312,5 @@ export default {async fetch(req){
  return fail('Not found',404);
  }catch(e){console.error('BOOSTLAB request failed',action,e?.name);return fail('Request could not be completed. Try again later.',500)}
 }};
+
 
