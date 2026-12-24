@@ -11,7 +11,8 @@ const catalog={
  'cs-missions':{name:'CS2 — Mission Assistance',base:699}
 };
 const rankPricing=[{"name":"Bronze 1","baseCents":0},{"name":"Bronze 2","baseCents":250},{"name":"Bronze 3","baseCents":550},{"name":"Silver 1","baseCents":950},{"name":"Silver 2","baseCents":1400},{"name":"Silver 3","baseCents":1900},{"name":"Gold 1","baseCents":2500},{"name":"Gold 2","baseCents":3200},{"name":"Gold 3","baseCents":4000},{"name":"Platinum 1","baseCents":4900},{"name":"Platinum 2","baseCents":5900},{"name":"Platinum 3","baseCents":7100},{"name":"Diamond 1","baseCents":8400},{"name":"Diamond 2","baseCents":9900},{"name":"Diamond 3","baseCents":11600},{"name":"Elite 1","baseCents":13600},{"name":"Elite 2","baseCents":15800},{"name":"Elite 3","baseCents":18200},{"name":"Champion 1","baseCents":21000},{"name":"Champion 2","baseCents":24300},{"name":"Champion 3","baseCents":28100},{"name":"Unreal","baseCents":32600}];
-function rankQuote(from,to){const start=rankPricing.findIndex(r=>r.name===from),end=rankPricing.findIndex(r=>r.name===to);if(start<0||end<=start)throw Error('Invalid rank range');return Math.round((rankPricing[end].baseCents-rankPricing[start].baseCents)*0.8)}
+const rankPriceDivisor=1.5;
+function rankQuote(from,to){const start=rankPricing.findIndex(r=>r.name===from),end=rankPricing.findIndex(r=>r.name===to);if(start<0||end<=start)throw Error('Invalid rank range');return Math.round((rankPricing[end].baseCents-rankPricing[start].baseCents)*0.8/rankPriceDivisor)}
 const env=process.env;
 const authReady=()=>Boolean(env.SUPABASE_URL&&env.SUPABASE_PUBLIC_KEY&&env.SUPABASE_SERVICE_ROLE_KEY);
 const testCheckout=()=>authReady()&&env.ENABLE_TEST_CHECKOUT==='true'&&/^(?:rk|sk)_test_/.test(env.STRIPE_SECRET_KEY||'')&&Boolean(env.STRIPE_WEBHOOK_SECRET)&&Boolean(env.SITE_URL);
@@ -56,7 +57,7 @@ export default {async fetch(req){
  const action=new URL(req.url).searchParams.get('action')||'config';
  try{
  if(action==='config'&&req.method==='GET'){
-  const ready=authReady();return json({authReady:ready,testCheckout:Boolean(testCheckout()),rankPricing,...(ready?{url:env.SUPABASE_URL,publicKey:env.SUPABASE_PUBLIC_KEY}:{})});
+  const ready=authReady();return json({authReady:ready,testCheckout:Boolean(testCheckout()),rankPricing,rankPriceDivisor,...(ready?{url:env.SUPABASE_URL,publicKey:env.SUPABASE_PUBLIC_KEY}:{})});
  }
  if(action==='webhook'&&req.method==='POST')return await webhook(req);
  if(!authReady())return fail('Account backend is not configured',503);

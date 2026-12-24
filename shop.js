@@ -8,7 +8,7 @@ let mode='cart',auth=null,session=null,admin=false,config={authReady:false,testC
 const L=(en,ru)=>currentLang==='ru'?ru:en;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function svc(id){return services[catalogIds.indexOf(id)]}
-function rankBase(range){const rows=config.rankPricing||[];const start=rows.findIndex(r=>r.name===range?.from),end=rows.findIndex(r=>r.name===range?.to);return start>=0&&end>start?rows[end].baseCents-rows[start].baseCents:null}
+function rankBase(range){const rows=config.rankPricing||[];const start=rows.findIndex(r=>r.name===range?.from),end=rows.findIndex(r=>r.name===range?.to);return start>=0&&end>start?(rows[end].baseCents-rows[start].baseCents)/(config.rankPriceDivisor||1):null}
 function rankAmount(range){const base=rankBase(range);return base===null?null:Math.round(base*0.8)}
 function itemPrice(id){return id==='fn-rank'?rankAmount(rankSelection):saleCents(svc(id))}
 function total(){return Object.entries(cart).reduce((a,[id,q])=>a+(itemPrice(id)||0)*q,0)}
