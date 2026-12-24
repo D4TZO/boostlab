@@ -13,6 +13,12 @@ create table if not exists public.orders (
  created_at timestamptz not null default now(),
  paid_at timestamptz
 );
+alter table public.orders add column if not exists details jsonb not null default '{}'::jsonb check (jsonb_typeof(details) = 'object');
+alter table public.orders
+ add column if not exists refund_status text not null default 'none' check(refund_status in ('none','requested','pending','succeeded','failed','canceled','requires_action')),
+ add column if not exists stripe_refund_id text unique,
+ add column if not exists stripe_refund_payment_intent_id text,
+ add column if not exists refund_updated_at timestamptz;
 alter table public.orders enable row level security;
 revoke all on table public.orders from anon, authenticated;
 grant select,insert,update on table public.orders to service_role;
