@@ -11,7 +11,7 @@ const catalog={
  'cs-missions':{name:'CS2 — Mission Assistance',base:699}
 };
 const rankPricing=[{"name":"Bronze 1","baseCents":0},{"name":"Bronze 2","baseCents":250},{"name":"Bronze 3","baseCents":550},{"name":"Silver 1","baseCents":950},{"name":"Silver 2","baseCents":1400},{"name":"Silver 3","baseCents":1900},{"name":"Gold 1","baseCents":2500},{"name":"Gold 2","baseCents":3200},{"name":"Gold 3","baseCents":4000},{"name":"Platinum 1","baseCents":4900},{"name":"Platinum 2","baseCents":5900},{"name":"Platinum 3","baseCents":7100},{"name":"Diamond 1","baseCents":8400},{"name":"Diamond 2","baseCents":9900},{"name":"Diamond 3","baseCents":11600},{"name":"Elite 1","baseCents":13600},{"name":"Elite 2","baseCents":15800},{"name":"Elite 3","baseCents":18200},{"name":"Champion 1","baseCents":21000},{"name":"Champion 2","baseCents":24300},{"name":"Champion 3","baseCents":28100},{"name":"Unreal","baseCents":32600}];
-const rankPriceDivisor=1.5;
+const rankPriceDivisor=3.26;
 const rankPartyMultiplier=1.3;
 function rankQuote(from,to,boostMethod='account'){const start=rankPricing.findIndex(r=>r.name===from),end=rankPricing.findIndex(r=>r.name===to);if(start<0||end<=start)throw Error('Invalid rank range');if(!['account','party'].includes(boostMethod))throw Error('Invalid boost method');const price=Math.round((rankPricing[end].baseCents-rankPricing[start].baseCents)/rankPriceDivisor*0.8);return boostMethod==='party'?Math.round(price*rankPartyMultiplier):price}
 const env=process.env;
@@ -31,7 +31,7 @@ function itemsFrom(input){
    if(!i||typeof i.id!=='string'||!Object.hasOwn(catalog,i.id)||seen.has(i.id)||!Number.isInteger(i.quantity)||i.quantity<1||i.quantity>10)throw Error('Invalid cart item');
    seen.add(i.id);
    const p=catalog[i.id];
-   if(i.id==='fn-rank'){if(i.quantity!==1)throw Error('Invalid rank quantity');const boostMethod=i.boostMethod===undefined?'account':i.boostMethod;const unit_amount=rankQuote(i.from,i.to,boostMethod);return {id:i.id,name:p.name+' · '+i.from+' → '+i.to+' · '+(boostMethod==='party'?'Party boost':'On-account boost'),from:i.from,to:i.to,boostMethod,quantity:1,unit_amount};}
+   if(i.id==='fn-rank'){if(i.quantity!==1)throw Error('Invalid rank quantity');const boostMethod=i.boostMethod===undefined?'account':i.boostMethod;const rankMode=i.rankMode===undefined?'battle-royale':i.rankMode;if(!['battle-royale','reload'].includes(rankMode))throw Error('Invalid rank mode');const unit_amount=rankQuote(i.from,i.to,boostMethod);return {id:i.id,name:p.name+' · '+(rankMode==='reload'?'Reload':'Battle Royale')+' · '+i.from+' → '+i.to+' · '+(boostMethod==='party'?'Party boost':'On-account boost'),from:i.from,to:i.to,rankMode,boostMethod,quantity:1,unit_amount};}
    return {id:i.id,name:p.name,quantity:i.quantity,unit_amount:Math.round(p.base*0.8)};
  });
 }
