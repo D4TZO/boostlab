@@ -23,9 +23,9 @@ const stripe=()=>new Stripe(env.STRIPE_SECRET_KEY);
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const fail=(msg,status)=>json({error:msg},status);
 const adminUser=user=>Boolean(env.ADMIN_USER_ID)&&user.id===env.ADMIN_USER_ID;
-const orderFields='id,user_id,email,items,amount_cents,currency,payment_status,fulfillment_status,created_at,details';
+const orderFields='id,user_id,email,items,amount_cents,currency,payment_status,fulfillment_status,created_at,details,refund_status,refund_updated_at';
 const isAccountBoost=order=>Array.isArray(order?.items)&&order.items.some(i=>i.id==='fn-rank'&&i.boostMethod==='account');
-const orderView=order=>({...order,display_status:order.payment_status==='paid'&&order.fulfillment_status==='pending'&&isAccountBoost(order)?'awaiting_access':order.fulfillment_status});
+const orderView=order=>({...order,display_status:order.payment_status==='paid'&&order.refund_status==='none'&&order.fulfillment_status==='pending'&&isAccountBoost(order)?'awaiting_access':order.fulfillment_status});
 function checked(result){if(result.error)throw new Error('Database operation failed');return result.data}
 function itemsFrom(input){
  if(!Array.isArray(input)||input.length<1||input.length>6)throw Error('Invalid cart');
@@ -101,12 +101,68 @@ async function supportAction(req,action,d,user){
  return json({ok:true});
 }
 
+const refundStates=['pending','succeeded','failed','canceled','requires_action'];
+const refundFields='id,stripe_session_id,amount_cents,currency,payment_status,refund_status,stripe_refund_id,stripe_refund_payment_intent_id';
+const stripeId=v=>typeof v==='string'?v:v?.id;
+function validRefund(r,o,pi){return r&&typeof r.id==='string'&&stripeId(r.payment_intent)===pi&&r.amount===o.amount_cents&&r.currency===o.currency&&refundStates.includes(r.status)}
+async function storeRefund(d,o,r,pi){
+ if(!validRefund(r,o,pi))throw Error('Refund verification failed');
+ let q=d.from('orders').update({refund_status:r.status,stripe_refund_id:r.id,stripe_refund_payment_intent_id:pi,refund_updated_at:new Date().toISOString()}).eq('id',o.id).eq('payment_status','paid');
+ // Never replace a recorded refund with another, or regress a completed result to a pending state.
+ q=o.stripe_refund_id?q.eq('stripe_refund_id',r.id):q.or('stripe_refund_id.is.null,stripe_refund_id.eq.'+r.id);
+ if(['pending','requires_action'].includes(r.status))q=q.in('refund_status',['none','requested','pending','requires_action']);
+ checked(await q);
+}
+async function refundAction(req,d,user,action){
+ if(!adminUser(user))return fail('Forbidden',403);
+ if(!testCheckout())return fail('Test refunds are disabled',503);
+ let p;try{p=await req.json()}catch{return fail('Invalid request',400)}
+ if(!p||!validUuid(p.id)||(action==='admin-refund'&&p.confirm!==true))return fail('Confirm the order refund',400);
+ const o=checked(await d.from('orders').select(refundFields).eq('id',p.id).eq('payment_status','paid').maybeSingle());
+ if(!o||!o.stripe_session_id)return fail('Only paid Stripe test orders can be refunded',409);
+ const payment=stripe();
+ try{
+  const session=await payment.checkout.sessions.retrieve(o.stripe_session_id);
+  const pi=stripeId(session.payment_intent);
+  if(session.livemode!==false||session.mode!=='payment'||session.payment_status!=='paid'||session.metadata?.order_id!==o.id||session.amount_total!==o.amount_cents||session.currency!==o.currency||!pi)return fail('Stripe payment does not match this order',409);
+  if(o.stripe_refund_id){const r=await payment.refunds.retrieve(o.stripe_refund_id);await storeRefund(d,o,r,pi);return json({refundStatus:r.status});}
+  const refunds=await payment.refunds.list({payment_intent:pi,limit:100});
+  if(refunds.has_more)return fail('Check existing refunds in Stripe Dashboard',409);
+  const existing=refunds.data.find(r=>r.metadata?.order_id===o.id);
+  if(existing){if(!validRefund(existing,o,pi))return fail('Check existing refunds in Stripe Dashboard',409);await storeRefund(d,o,existing,pi);return json({refundStatus:existing.status});}
+  const active=refunds.data.filter(r=>!['failed','canceled'].includes(r.status));
+  if(active.length){if(active.length===1&&validRefund(active[0],o,pi)){await storeRefund(d,o,active[0],pi);return json({refundStatus:active[0].status})}return fail('Existing partial refund; review this payment in Stripe Dashboard',409);}
+  if(action==='admin-refund-status')return json({refundStatus:o.refund_status});
+  if(!['none','requested'].includes(o.refund_status))return fail('Review this refund in Stripe Dashboard',409);
+  // Persist the request before calling Stripe; a retry uses the same idempotency key and checks for existing refunds.
+  const claim=checked(await d.from('orders').update({refund_status:'requested',stripe_refund_payment_intent_id:pi,refund_updated_at:new Date().toISOString()}).eq('id',o.id).eq('payment_status','paid').in('refund_status',['none','requested']).is('stripe_refund_id',null).select('id').maybeSingle());
+  if(!claim)return fail('Refund status changed. Refresh the order.',409);
+  const r=await payment.refunds.create({payment_intent:pi,amount:o.amount_cents,metadata:{order_id:o.id}}, {idempotencyKey:'boostlab-full-refund-'+o.id});
+  await storeRefund(d,o,r,pi);return json({refundStatus:r.status});
+ }catch(e){
+  if(e?.statusCode===403||e?.type==='StripePermissionError')return fail('Stripe test key needs refund read/write and Checkout Session read permissions. Review the restricted key in Stripe.',503);
+  console.error('BOOSTLAB refund check failed',e?.type||e?.name);
+  return fail('Refund status could not be verified. Check in Stripe Dashboard before retrying.',502);
+ }
+}
+async function refundWebhook(payment,event){
+ const r=event.data.object,oid=r.metadata?.order_id;
+ if(!validUuid(oid))return json({received:true});
+ const d=db(),o=checked(await d.from('orders').select(refundFields).eq('id',oid).eq('payment_status','paid').maybeSingle());
+ if(!o||!o.stripe_refund_payment_intent_id||stripeId(r.payment_intent)!==o.stripe_refund_payment_intent_id||r.amount!==o.amount_cents||r.currency!==o.currency)return json({received:true});
+ // Retrieve current Stripe state rather than relying on webhook delivery order.
+ const current=await payment.refunds.retrieve(r.id);
+ if(!validRefund(current,o,o.stripe_refund_payment_intent_id))return fail('Refund mismatch',409);
+ if(o.stripe_refund_id&&o.stripe_refund_id!==current.id)return fail('Refund mismatch',409);
+ await storeRefund(d,o,current,o.stripe_refund_payment_intent_id);return json({received:true});
+}
 async function webhook(req){
  if(!testCheckout())return fail('Test payments are disabled',503);
  const signature=req.headers.get('stripe-signature');if(!signature)return fail('Missing signature',400);
  const payment=stripe();let event;
  try{event=payment.webhooks.constructEvent(await req.text(),signature,env.STRIPE_WEBHOOK_SECRET)}catch{return fail('Invalid signature',400)}
- if(event.livemode)return fail('Live events are disabled',400);
+ if(event.livemode!==false)return fail('Live events are disabled',400);
+ if(['refund.created','refund.updated','refund.failed'].includes(event.type))return await refundWebhook(payment,event);
  if(!['checkout.session.completed','checkout.session.async_payment_succeeded','checkout.session.expired','checkout.session.async_payment_failed'].includes(event.type))return json({received:true});
  const s=event.data.object,oid=s.metadata?.order_id;
  if(!oid||s.mode!=='payment')return fail('Unknown checkout',400);
@@ -138,6 +194,7 @@ export default {async fetch(req){
   if(!adminUser(user))return fail('Forbidden',403);
   return json({orders:checked(await d.from('orders').select(orderFields).order('created_at',{ascending:false}).limit(100)).map(orderView)});
  }
+ if(['admin-refund','admin-refund-status'].includes(action)&&req.method==='POST')return await refundAction(req,d,user,action);
  if(action==='admin-update'&&req.method==='POST'){
   if(!adminUser(user))return fail('Forbidden',403);
   const p=await req.json();if(typeof p.id!=='string'||!['processing','completed'].includes(p.status))return fail('Invalid order status',400);
@@ -147,7 +204,7 @@ export default {async fetch(req){
    if(!order)return fail('Order is not eligible',409);
    if(isAccountBoost(order))allowed=['processing','completed'];
   }
-  const updated=checked(await d.from('orders').update({fulfillment_status:p.status}).eq('id',p.id).eq('payment_status','paid').in('fulfillment_status',allowed).select('id').maybeSingle());
+  const updated=checked(await d.from('orders').update({fulfillment_status:p.status}).eq('id',p.id).eq('payment_status','paid').eq('refund_status','none').in('fulfillment_status',allowed).select('id').maybeSingle());
   if(!updated)return fail('Order is not eligible',409);
   return json({ok:true});
  }
