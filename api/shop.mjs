@@ -31,7 +31,12 @@ const questTypes=[
  {id:'daily-pack',name:'Daily quest set (1 day)',base:699,max:7,target:false},
  {id:'weekly-pack',name:'Weekly quest set (1 week)',base:1999,max:4,target:false},
  {id:'victory',name:'Victory Royale',base:599,max:20,target:false},
- {id:'battle-pass',name:'Battle Pass progress (10 levels)',base:499,max:10,target:false}
+ {id:'battle-pass',name:'Battle Pass progress (10 levels)',base:499,max:10,target:false},
+ // Seasonal goals: named preset packages, not sale of the cosmetics themselves.
+ ...[5,10,15,20,25,30,35,40,45,50].map((price,i)=>({id:'infinite-win-'+(i+1),name:'Infinite Royale — '+(i+1)+' consecutive wins as Infinite',ru:'Infinite Royale — '+(i+1)+' побед подряд в статусе Infinite',base:price*125,max:1,target:false,special:true,group:'infinite-wins',gameMode:'Battle Royale',detail:'The initial win to become Infinite is separate. Reward styles may require the base cosmetic.',detailRu:'Первая победа для получения статуса Infinite не считается. Для стилей может понадобиться базовый предмет.'})),
+ {id:'infinite-elims-40',name:'Infinite Royale — 40 Infinite eliminations (Rebloomed Night Rose)',ru:'Infinite Royale — 40 устранений (Rebloomed Night Rose)',base:2500,max:1,target:false,special:true,group:'infinite-elims',gameMode:'Battle Royale'},
+ {id:'infinite-elims-100',name:'Infinite Royale — 100 Infinite eliminations (Radiant Thorns)',ru:'Infinite Royale — 100 устранений (кирка Radiant Thorns)',base:6125,max:1,target:false,special:true,group:'infinite-elims',gameMode:'Battle Royale'},
+ {id:'reload-crystal-minty',name:'Crystallized Punisher (Crystal Candy Axe) — 1,250 Map Mastery points',ru:'Crystallized Punisher (Crystal Minty) — 1250 очков Map Mastery',base:3000,max:1,target:false,special:true,gameMode:'Reload',detail:'Quest completion service for the free reward; not the original Merry Mint Axe.',detailRu:'Услуга выполнения заданий для бесплатной награды, не оригинальная Merry Mint Axe.'}
 ];
 function questOptions(pricing){
  return questTypes.map(({base,...q})=>{const baseCents=Math.max(1,(q.id==='battle-pass'?pricing.services['fn-levels']:Math.round(pricing.services['fn-quests']*base/599)));return {...q,baseCents,unit_amount:Math.round(baseCents*0.8)}});
@@ -43,22 +48,38 @@ function questItem(i,p,pricing){
  const seen=new Set();
  const quests=i.quests.map(q=>{
   const option=options.find(o=>o.id===q?.type);
-  if(!option||seen.has(option.id)||!Number.isInteger(q.quantity)||q.quantity<1||q.quantity>option.max)throw Error('Invalid quest option');
-  seen.add(option.id);
+  if(!option||seen.has(option.id)|| (option.group&&seen.has(option.group))||!Number.isInteger(q.quantity)||q.quantity<1||q.quantity>option.max)throw Error('Invalid quest option');
+  seen.add(option.id);if(option.group)seen.add(option.group);
   if(q.target!==undefined&&typeof q.target!=='string')throw Error('Invalid quest name');
   const target=(q.target||'').trim();
   if(target.length>300||(option.target&&target.length<3))throw Error('Enter exact quest names');
-  return {type:option.id,name:option.name,quantity:q.quantity,target,unit_amount:option.unit_amount};
+  return {type:option.id,name:option.name,quantity:q.quantity,target,unit_amount:option.unit_amount,...(option.gameMode?{gameMode:option.gameMode}:{})};
  });
  const unit_amount=quests.reduce((sum,q)=>sum+q.unit_amount*q.quantity,0);
- return {id:i.id,name:p.name+' · '+questModes[i.questMode],quantity:1,questMode:i.questMode,quests,unit_amount};
+ return {id:i.id,name:p.name+' · '+[...new Set(quests.map(q=>q.gameMode||questModes[i.questMode]))].join(' / '),quantity:1,questMode:i.questMode,quests,unit_amount};
 }
 const levelMin=2,levelMax=200,levelTargetMax=1000;
 function levelQuote(from,to,pricing){
  if(!Number.isInteger(from)||!Number.isInteger(to)||from<1||to>levelTargetMax||to-from<levelMin||to-from>levelMax)throw Error('Invalid level range');
  return Math.round(pricing.services['fn-levels']*0.8*(to-from)/10);
 }
-function pricingView(row){const p=row.settings;return {pricing:p,pricingVersion:row.version,questOptions:questOptions(p),levelPricing:{baseTenCents:p.services['fn-levels'],min:levelMin,max:levelMax,targetMax:levelTargetMax},rankPricing,rankPriceDivisor:rankDivisor(p),rankPartyMultiplier:partyMultiplier(p),rankReloadMultiplier:reloadMultiplier(p)}}
+const premierBands=[
+ {from:1000,to:5000,color:'gray',base:500},
+ {from:5000,to:10000,color:'light-blue',base:750},
+ {from:10000,to:15000,color:'blue',base:1299},
+ {from:15000,to:20000,color:'purple',base:1750},
+ {from:20000,to:25000,color:'pink',base:2500},
+ {from:25000,to:30000,color:'red',base:3500},
+ {from:30000,to:35000,color:'gold',base:4750}
+];
+const premierMinGain=250;
+function premierPricing(p){return premierBands.map(({base,...b})=>{const baseCents=Math.max(1,Math.round(p.services['cs-premier']*base/1299));return {...b,baseCents,unit_amount:Math.round(baseCents*0.8)}})}
+function premierQuote(from,to,p){
+ if(!Number.isInteger(from)||!Number.isInteger(to)||from<1000||to>35000||to-from<premierMinGain)throw Error('Invalid Premier rating range');
+ const weighted=premierPricing(p).reduce((sum,b)=>sum+Math.max(0,Math.min(to,b.to)-Math.max(from,b.from))*b.unit_amount,0);
+ return Math.max(50,Math.round(weighted/1000));
+}
+function pricingView(row){const p=row.settings;return {pricing:p,pricingVersion:row.version,questOptions:questOptions(p),premierPricing:{bands:premierPricing(p),minGain:premierMinGain,minRating:1000,maxRating:35000},levelPricing:{baseTenCents:p.services['fn-levels'],min:levelMin,max:levelMax,targetMax:levelTargetMax},rankPricing,rankPriceDivisor:rankDivisor(p),rankPartyMultiplier:partyMultiplier(p),rankReloadMultiplier:reloadMultiplier(p)}}
 function discordWebhook(){
  try{const u=new URL(env.DISCORD_ORDER_WEBHOOK_URL);if(u.origin!=='https://discord.com'||u.username||u.password||u.search||u.hash||!/^\/api\/webhooks\/\d{15,25}\/[A-Za-z0-9_-]+$/.test(u.pathname))return null;u.searchParams.set('wait','true');return u.href}catch{return null}
 }
@@ -98,6 +119,7 @@ function itemsFrom(input,pricing){
    if(i.id==='fn-rank'){if(i.quantity!==1)throw Error('Invalid rank quantity');const boostMethod=i.boostMethod===undefined?'account':i.boostMethod;const rankMode=i.rankMode===undefined?'battle-royale':i.rankMode;if(!['battle-royale','reload'].includes(rankMode))throw Error('Invalid rank mode');const unit_amount=rankQuote(i.from,i.to,boostMethod,rankMode,pricing);return {id:i.id,name:p.name+' · '+(rankMode==='reload'?'Reload':'Battle Royale')+' · '+i.from+' → '+i.to+' · '+(boostMethod==='party'?'Party boost':'On-account boost'),from:i.from,to:i.to,rankMode,boostMethod,quantity:1,unit_amount};}
    if(i.id==='fn-quests')return questItem(i,p,pricing);
    if(i.id==='fn-levels'){if(i.quantity!==1)throw Error('Invalid level quantity');const unit_amount=levelQuote(i.levelFrom,i.levelTo,pricing);return {id:i.id,name:p.name+' · '+i.levelFrom+' → '+i.levelTo,quantity:1,levelFrom:i.levelFrom,levelTo:i.levelTo,unit_amount};}
+   if(i.id==='cs-premier'){if(i.quantity!==1)throw Error('Invalid Premier quantity');const unit_amount=premierQuote(i.premierFrom,i.premierTo,pricing);return {id:i.id,name:p.name+' · '+i.premierFrom+' → '+i.premierTo,quantity:1,premierFrom:i.premierFrom,premierTo:i.premierTo,unit_amount};}
    return {id:i.id,name:p.name,quantity:i.quantity,unit_amount:Math.round(pricing.services[i.id]*0.8)};
  });
 }
@@ -319,6 +341,7 @@ export default {async fetch(req){
  return fail('Not found',404);
  }catch(e){console.error('BOOSTLAB request failed',action,e?.name);return fail('Request could not be completed. Try again later.',500)}
 }};
+
 
 
 
