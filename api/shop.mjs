@@ -153,7 +153,15 @@ export default {async fetch(req){
   const nickname=cleanText(input.nickname,2,80),contact=cleanText(input.contact,1,160),platform=cleanText(input.platform,1,30);
   const notes=typeof input.notes==='string'?input.notes.trim():null;
   if(!nickname||!contact||!['PC','PlayStation','Xbox','Switch','Other'].includes(platform)||notes===null||notes.length>500)return fail('Invalid order details',400);
-  const details={nickname,contact,platform,notes};
+  const requiresAccount=items.some(i=>i.id==='fn-rank'&&i.boostMethod==='account');
+  let accountDetails={};
+  if(requiresAccount){
+   const accountIdentifier=cleanText(input.accountIdentifier,3,160);
+   const accountProvider=cleanText(input.accountProvider,1,30);
+   if(!accountIdentifier||!(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(accountIdentifier)||/^[a-f0-9]{32}$/i.test(accountIdentifier))||!['Epic Games','PlayStation','Xbox','Nintendo','Other'].includes(accountProvider))return fail('Enter a valid Epic account email or ID and sign-in provider',400);
+   accountDetails={accountIdentifier,accountProvider};
+  }
+  const details={nickname,contact,platform,notes,...accountDetails};
   const amount=items.reduce((sum,i)=>sum+i.unit_amount*i.quantity,0),id=randomUUID(),origin=new URL(env.SITE_URL).origin;
   checked(await d.from('orders').insert({id,user_id:user.id,email:user.email,items,details,amount_cents:amount,currency:'eur'}));
   const s=await stripe().checkout.sessions.create({mode:'payment',customer_email:user.email,client_reference_id:user.id,metadata:{order_id:id},line_items:items.map(i=>({quantity:i.quantity,price_data:{currency:'eur',unit_amount:i.unit_amount,product_data:{name:i.name+' (test package)'}}})),success_url:origin+'/?checkout=success',cancel_url:origin+'/?checkout=cancel'}, {idempotencyKey:id});
