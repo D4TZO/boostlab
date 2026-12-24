@@ -11,10 +11,35 @@ const catalog={
  'cs-missions':{name:'CS2 — Mission Assistance',base:699}
 };
 const rankPricing=[{"name":"Bronze 1","baseCents":0},{"name":"Bronze 2","baseCents":250},{"name":"Bronze 3","baseCents":550},{"name":"Silver 1","baseCents":950},{"name":"Silver 2","baseCents":1400},{"name":"Silver 3","baseCents":1900},{"name":"Gold 1","baseCents":2500},{"name":"Gold 2","baseCents":3200},{"name":"Gold 3","baseCents":4000},{"name":"Platinum 1","baseCents":4900},{"name":"Platinum 2","baseCents":5900},{"name":"Platinum 3","baseCents":7100},{"name":"Diamond 1","baseCents":8400},{"name":"Diamond 2","baseCents":9900},{"name":"Diamond 3","baseCents":11600},{"name":"Elite 1","baseCents":13600},{"name":"Elite 2","baseCents":15800},{"name":"Elite 3","baseCents":18200},{"name":"Champion 1","baseCents":21000},{"name":"Champion 2","baseCents":24300},{"name":"Champion 3","baseCents":28100},{"name":"Unreal","baseCents":32600}];
-const rankPriceDivisor=3.26;
-const rankPartyMultiplier=1.3;
-const rankReloadMultiplier=0.8;
-function rankQuote(from,to,boostMethod='account',rankMode='battle-royale'){const start=rankPricing.findIndex(r=>r.name===from),end=rankPricing.findIndex(r=>r.name===to);if(start<0||end<=start)throw Error('Invalid rank range');if(!['account','party'].includes(boostMethod))throw Error('Invalid boost method');const price=Math.round((rankPricing[end].baseCents-rankPricing[start].baseCents)/rankPriceDivisor*0.8);const methodPrice=boostMethod==='party'?Math.round(price*rankPartyMultiplier):price;if(!['battle-royale','reload'].includes(rankMode))throw Error('Invalid rank mode');return rankMode==='reload'?Math.round(methodPrice*rankReloadMultiplier):methodPrice}
+const defaultPricing={rankTotalCents:8000,partyPercent:30,reloadDiscount:20,services:Object.fromEntries(Object.entries(catalog).filter(([id])=>id!=='fn-rank').map(([id,p])=>[id,p.base]))};
+function validatePricing(p){
+ const int=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
+ if(!p||!int(p.rankTotalCents,1000,100000)||!int(p.partyPercent,0,200)||!int(p.reloadDiscount,0,75)||!p.services||Object.keys(p.services).length!==5)return null;
+ const services={};for(const id of Object.keys(defaultPricing.services)){if(!int(p.services[id],100,100000))return null;services[id]=p.services[id]}
+ return {rankTotalCents:p.rankTotalCents,partyPercent:p.partyPercent,reloadDiscount:p.reloadDiscount,services};
+}
+const rankDivisor=p=>32600*0.8/p.rankTotalCents;
+const partyMultiplier=p=>1+p.partyPercent/100;
+const reloadMultiplier=p=>1-p.reloadDiscount/100;
+async function loadPricing(d){const row=checked(await d.from('store_pricing').select('settings,version').eq('id',1).single());const settings=validatePricing(row.settings);if(!settings)throw Error('Invalid stored pricing');return {settings,version:row.version}}
+function pricingView(row){const p=row.settings;return {pricing:p,pricingVersion:row.version,rankPricing,rankPriceDivisor:rankDivisor(p),rankPartyMultiplier:partyMultiplier(p),rankReloadMultiplier:reloadMultiplier(p)}}
+function discordWebhook(){
+ try{const u=new URL(env.DISCORD_ORDER_WEBHOOK_URL);if(u.origin!=='https://discord.com'||u.username||u.password||u.search||u.hash||!/^\/api\/webhooks\/\d{15,25}\/[A-Za-z0-9_-]+$/.test(u.pathname))return null;u.searchParams.set('wait','true');return u.href}catch{return null}
+}
+async function sendDiscord(content){
+ const url=discordWebhook();if(!url)return false;
+ try{const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content,allowed_mentions:{parse:[]}}),redirect:'error',signal:AbortSignal.timeout(5000)});return response.ok}catch{return false}
+}
+async function notifyPaidOrder(d,o){
+ if(!discordWebhook()){checked(await d.from('orders').update({discord_notice_status:'not_configured'}).eq('id',o.id).eq('discord_notice_status','none'));return}
+ const claim=checked(await d.from('orders').update({discord_notice_status:'sending'}).eq('id',o.id).eq('discord_notice_status','none').select('id').maybeSingle());
+ if(!claim)return;
+ const items=o.items.map(i=>i.name+' × '+i.quantity).join('\n');
+ const ok=await sendDiscord('🧪 BOOSTLAB — новый оплаченный ТЕСТОВЫЙ заказ\n#'+o.id.slice(0,8)+' · €'+(o.amount_cents/100).toFixed(2)+'\n'+items);
+ checked(await d.from('orders').update({discord_notice_status:ok?'sent':'failed'}).eq('id',o.id).eq('discord_notice_status','sending'));
+}
+
+function rankQuote(from,to,boostMethod='account',rankMode='battle-royale',pricing=defaultPricing){const start=rankPricing.findIndex(r=>r.name===from),end=rankPricing.findIndex(r=>r.name===to);if(start<0||end<=start)throw Error('Invalid rank range');if(!['account','party'].includes(boostMethod))throw Error('Invalid boost method');const price=Math.round((rankPricing[end].baseCents-rankPricing[start].baseCents)/rankDivisor(pricing)*0.8);const methodPrice=boostMethod==='party'?Math.round(price*partyMultiplier(pricing)):price;if(!['battle-royale','reload'].includes(rankMode))throw Error('Invalid rank mode');return rankMode==='reload'?Math.round(methodPrice*reloadMultiplier(pricing)):methodPrice}
 const env=process.env;
 const authReady=()=>Boolean(env.SUPABASE_URL&&env.SUPABASE_PUBLIC_KEY&&env.SUPABASE_SERVICE_ROLE_KEY);
 const testCheckout=()=>authReady()&&env.ENABLE_TEST_CHECKOUT==='true'&&/^(?:rk|sk)_test_/.test(env.STRIPE_SECRET_KEY||'')&&Boolean(env.STRIPE_WEBHOOK_SECRET)&&Boolean(env.SITE_URL);
@@ -23,19 +48,19 @@ const stripe=()=>new Stripe(env.STRIPE_SECRET_KEY);
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const fail=(msg,status)=>json({error:msg},status);
 const adminUser=user=>Boolean(env.ADMIN_USER_ID)&&user.id===env.ADMIN_USER_ID;
-const orderFields='id,user_id,email,items,amount_cents,currency,payment_status,fulfillment_status,created_at,details,refund_status,refund_updated_at';
+const orderFields='id,user_id,email,items,amount_cents,currency,payment_status,fulfillment_status,created_at,details,refund_status,refund_updated_at,discord_notice_status';
 const isAccountBoost=order=>Array.isArray(order?.items)&&order.items.some(i=>i.id==='fn-rank'&&i.boostMethod==='account');
 const orderView=order=>({...order,display_status:order.payment_status==='paid'&&order.refund_status==='none'&&order.fulfillment_status==='pending'&&isAccountBoost(order)?'awaiting_access':order.fulfillment_status});
 function checked(result){if(result.error)throw new Error('Database operation failed');return result.data}
-function itemsFrom(input){
+function itemsFrom(input,pricing){
  if(!Array.isArray(input)||input.length<1||input.length>6)throw Error('Invalid cart');
  const seen=new Set();
  return input.map(i=>{
    if(!i||typeof i.id!=='string'||!Object.hasOwn(catalog,i.id)||seen.has(i.id)||!Number.isInteger(i.quantity)||i.quantity<1||i.quantity>10)throw Error('Invalid cart item');
    seen.add(i.id);
    const p=catalog[i.id];
-   if(i.id==='fn-rank'){if(i.quantity!==1)throw Error('Invalid rank quantity');const boostMethod=i.boostMethod===undefined?'account':i.boostMethod;const rankMode=i.rankMode===undefined?'battle-royale':i.rankMode;if(!['battle-royale','reload'].includes(rankMode))throw Error('Invalid rank mode');const unit_amount=rankQuote(i.from,i.to,boostMethod,rankMode);return {id:i.id,name:p.name+' · '+(rankMode==='reload'?'Reload':'Battle Royale')+' · '+i.from+' → '+i.to+' · '+(boostMethod==='party'?'Party boost':'On-account boost'),from:i.from,to:i.to,rankMode,boostMethod,quantity:1,unit_amount};}
-   return {id:i.id,name:p.name,quantity:i.quantity,unit_amount:Math.round(p.base*0.8)};
+   if(i.id==='fn-rank'){if(i.quantity!==1)throw Error('Invalid rank quantity');const boostMethod=i.boostMethod===undefined?'account':i.boostMethod;const rankMode=i.rankMode===undefined?'battle-royale':i.rankMode;if(!['battle-royale','reload'].includes(rankMode))throw Error('Invalid rank mode');const unit_amount=rankQuote(i.from,i.to,boostMethod,rankMode,pricing);return {id:i.id,name:p.name+' · '+(rankMode==='reload'?'Reload':'Battle Royale')+' · '+i.from+' → '+i.to+' · '+(boostMethod==='party'?'Party boost':'On-account boost'),from:i.from,to:i.to,rankMode,boostMethod,quantity:1,unit_amount};}
+   return {id:i.id,name:p.name,quantity:i.quantity,unit_amount:Math.round(pricing.services[i.id]*0.8)};
  });
 }
 
@@ -167,10 +192,11 @@ async function webhook(req){
  const s=event.data.object,oid=s.metadata?.order_id;
  if(!oid||s.mode!=='payment')return fail('Unknown checkout',400);
  const d=db();
- const o=checked(await d.from('orders').select('id,stripe_session_id,amount_cents,currency,payment_status').eq('id',oid).maybeSingle());
+ const o=checked(await d.from('orders').select('id,stripe_session_id,amount_cents,currency,payment_status,items,discord_notice_status').eq('id',oid).maybeSingle());
  if(!o||o.stripe_session_id!==s.id||o.amount_cents!==s.amount_total||o.currency!==s.currency)return fail('Order mismatch',409);
  if(s.payment_status==='paid'&&['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type)){
-   checked(await d.from('orders').update({payment_status:'paid',paid_at:new Date().toISOString()}).eq('id',oid).in('payment_status',['pending','expired','failed']));
+   const paid=checked(await d.from('orders').update({payment_status:'paid',paid_at:new Date().toISOString()}).eq('id',oid).in('payment_status',['pending','expired','failed']).select('id,items,amount_cents').maybeSingle());
+   if(paid){try{await notifyPaidOrder(d,paid)}catch{console.error('BOOSTLAB Discord notification state error')}}
  }else if(['checkout.session.expired','checkout.session.async_payment_failed'].includes(event.type)){
    checked(await d.from('orders').update({payment_status:event.type==='checkout.session.expired'?'expired':'failed'}).eq('id',oid).eq('payment_status','pending'));
  }
@@ -180,7 +206,7 @@ export default {async fetch(req){
  const action=new URL(req.url).searchParams.get('action')||'config';
  try{
  if(action==='config'&&req.method==='GET'){
-  const ready=authReady();return json({authReady:ready,testCheckout:Boolean(testCheckout()),rankPricing,rankPriceDivisor,rankPartyMultiplier,rankReloadMultiplier,supportLinks:supportLinks(),...(ready?{url:env.SUPABASE_URL,publicKey:env.SUPABASE_PUBLIC_KEY}:{})});
+  const ready=authReady();const row=ready?await loadPricing(db()):{settings:defaultPricing,version:1};return json({authReady:ready,testCheckout:Boolean(testCheckout()),...pricingView(row),supportLinks:supportLinks(),...(ready?{url:env.SUPABASE_URL,publicKey:env.SUPABASE_PUBLIC_KEY}:{})});
  }
  if(action==='webhook'&&req.method==='POST')return await webhook(req);
  if(!authReady())return fail('Account backend is not configured',503);
@@ -188,6 +214,22 @@ export default {async fetch(req){
  const d=db();const {data,error}=await d.auth.getUser(token);if(error||!data?.user)return fail('Invalid session',401);
  const user=data.user;
  if(action.startsWith('support-'))return await supportAction(req,action,d,user);
+ if(action==='admin-pricing'&&['GET','POST'].includes(req.method)){
+  if(!adminUser(user))return fail('Forbidden',403);
+  if(req.method==='GET')return json({...pricingView(await loadPricing(d)),discordConfigured:Boolean(discordWebhook())});
+  let p;try{p=await req.json()}catch{return fail('Invalid request',400)}
+  const settings=validatePricing(p?.pricing);
+  if(!settings||!Number.isInteger(p.version)||p.version<1)return fail('Invalid prices',400);
+  const updated=checked(await d.from('store_pricing').update({settings,version:p.version+1,updated_at:new Date().toISOString()}).eq('id',1).eq('version',p.version).select('settings,version').maybeSingle());
+  if(!updated)return fail('Pricing changed; refresh and try again',409);
+  return json({...pricingView(updated),discordConfigured:Boolean(discordWebhook())});
+ }
+ if(action==='admin-discord-test'&&req.method==='POST'){
+  if(!adminUser(user))return fail('Forbidden',403);
+  if(!discordWebhook())return fail('Discord webhook is not configured',503);
+  const ok=await sendDiscord('🧪 BOOSTLAB — проверка уведомлений. Это тестовое сообщение.');
+  return ok?json({ok:true}):fail('Discord delivery failed; check the webhook URL',502);
+ }
  if(action==='me'&&req.method==='GET')return json({admin:adminUser(user)});
  if(action==='orders'&&req.method==='GET')return json({orders:checked(await d.from('orders').select(orderFields).eq('user_id',user.id).order('created_at',{ascending:false}).limit(100)).map(orderView)});
  if(action==='admin-orders'&&req.method==='GET'){
@@ -211,7 +253,8 @@ export default {async fetch(req){
  if(action==='checkout'&&req.method==='POST'){
   if(!testCheckout())return fail('Test checkout is disabled',503);
   if(!user.email||!user.email_confirmed_at)return fail('Confirm your email first',403);
-  let items,p;try{p=await req.json();items=itemsFrom(p.items)}catch{return fail('Invalid cart',400)}
+  const pricingRow=await loadPricing(d);
+  let items,p;try{p=await req.json();items=itemsFrom(p.items,pricingRow.settings)}catch{return fail('Invalid cart',400)}
   const input=p.details;
   if(!input||typeof input!=='object'||Array.isArray(input))return fail('Enter order details',400);
   const nickname=cleanText(input.nickname,2,80),contact=cleanText(input.contact,1,160),platform=cleanText(input.platform,1,30);
@@ -227,6 +270,8 @@ export default {async fetch(req){
   }
   const details={nickname,contact,platform,notes,...accountDetails};
   const amount=items.reduce((sum,i)=>sum+i.unit_amount*i.quantity,0),id=randomUUID(),origin=new URL(env.SITE_URL).origin;
+  if(amount<50)return fail('Minimum checkout total is €0.50',400);
+  if((pricingRow.version>1||p.quotedTotal!==undefined)&&p.quotedTotal!==amount)return json({error:'Prices changed. Review your cart and try again.',...pricingView(pricingRow)},409);
   checked(await d.from('orders').insert({id,user_id:user.id,email:user.email,items,details,amount_cents:amount,currency:'eur'}));
   const s=await stripe().checkout.sessions.create({mode:'payment',customer_email:user.email,client_reference_id:user.id,metadata:{order_id:id},line_items:items.map(i=>({quantity:i.quantity,price_data:{currency:'eur',unit_amount:i.unit_amount,product_data:{name:i.name+' (test package)'}}})),success_url:origin+'/?checkout=success',cancel_url:origin+'/?checkout=cancel'}, {idempotencyKey:id});
   checked(await d.from('orders').update({stripe_session_id:s.id}).eq('id',id));
@@ -236,3 +281,4 @@ export default {async fetch(req){
  return fail('Not found',404);
  }catch(e){console.error('BOOSTLAB request failed',action,e?.name);return fail('Request could not be completed. Try again later.',500)}
 }};
+
