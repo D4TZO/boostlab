@@ -24,6 +24,8 @@ const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control
 const fail=(msg,status)=>json({error:msg},status);
 const adminUser=user=>Boolean(env.ADMIN_USER_ID)&&user.id===env.ADMIN_USER_ID;
 const orderFields='id,user_id,email,items,amount_cents,currency,payment_status,fulfillment_status,created_at,details';
+const isAccountBoost=order=>Array.isArray(order?.items)&&order.items.some(i=>i.id==='fn-rank'&&i.boostMethod==='account');
+const orderView=order=>({...order,display_status:order.payment_status==='paid'&&order.fulfillment_status==='pending'&&isAccountBoost(order)?'awaiting_access':order.fulfillment_status});
 function checked(result){if(result.error)throw new Error('Database operation failed');return result.data}
 function itemsFrom(input){
  if(!Array.isArray(input)||input.length<1||input.length>6)throw Error('Invalid cart');
@@ -131,15 +133,20 @@ export default {async fetch(req){
  const user=data.user;
  if(action.startsWith('support-'))return await supportAction(req,action,d,user);
  if(action==='me'&&req.method==='GET')return json({admin:adminUser(user)});
- if(action==='orders'&&req.method==='GET')return json({orders:checked(await d.from('orders').select(orderFields).eq('user_id',user.id).order('created_at',{ascending:false}).limit(100))});
+ if(action==='orders'&&req.method==='GET')return json({orders:checked(await d.from('orders').select(orderFields).eq('user_id',user.id).order('created_at',{ascending:false}).limit(100)).map(orderView)});
  if(action==='admin-orders'&&req.method==='GET'){
   if(!adminUser(user))return fail('Forbidden',403);
-  return json({orders:checked(await d.from('orders').select(orderFields).order('created_at',{ascending:false}).limit(100))});
+  return json({orders:checked(await d.from('orders').select(orderFields).order('created_at',{ascending:false}).limit(100)).map(orderView)});
  }
  if(action==='admin-update'&&req.method==='POST'){
   if(!adminUser(user))return fail('Forbidden',403);
   const p=await req.json();if(typeof p.id!=='string'||!['processing','completed'].includes(p.status))return fail('Invalid order status',400);
-  const allowed=p.status==='processing'?['pending','processing']:['pending','processing','completed'];
+  let allowed=p.status==='processing'?['pending','processing']:['pending','processing','completed'];
+  if(p.status==='completed'){
+   const order=checked(await d.from('orders').select('items').eq('id',p.id).eq('payment_status','paid').maybeSingle());
+   if(!order)return fail('Order is not eligible',409);
+   if(isAccountBoost(order))allowed=['processing','completed'];
+  }
   const updated=checked(await d.from('orders').update({fulfillment_status:p.status}).eq('id',p.id).eq('payment_status','paid').in('fulfillment_status',allowed).select('id').maybeSingle());
   if(!updated)return fail('Order is not eligible',409);
   return json({ok:true});
