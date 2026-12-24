@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto';
 const catalog={
  'fn-rank':{name:'Fortnite — Rank Progress',base:250},
  'fn-quests':{name:'Fortnite — Victory & Quest Help',base:599},
+ 'fn-levels':{name:'Fortnite — Battle Pass Leveling',base:499},
  'fn-coaching':{name:'Fortnite — 1-on-1 Coaching',base:1499},
  'cs-premier':{name:'CS2 — Premier Rating',base:1299},
  'cs-coaching':{name:'CS2 — Aim & Game Sense',base:1499},
@@ -12,16 +13,16 @@ const catalog={
 };
 const rankPricing=[{"name":"Bronze 1","baseCents":0},{"name":"Bronze 2","baseCents":250},{"name":"Bronze 3","baseCents":550},{"name":"Silver 1","baseCents":950},{"name":"Silver 2","baseCents":1400},{"name":"Silver 3","baseCents":1900},{"name":"Gold 1","baseCents":2500},{"name":"Gold 2","baseCents":3200},{"name":"Gold 3","baseCents":4000},{"name":"Platinum 1","baseCents":4900},{"name":"Platinum 2","baseCents":5900},{"name":"Platinum 3","baseCents":7100},{"name":"Diamond 1","baseCents":8400},{"name":"Diamond 2","baseCents":9900},{"name":"Diamond 3","baseCents":11600},{"name":"Elite 1","baseCents":13600},{"name":"Elite 2","baseCents":15800},{"name":"Elite 3","baseCents":18200},{"name":"Champion 1","baseCents":21000},{"name":"Champion 2","baseCents":24300},{"name":"Champion 3","baseCents":28100},{"name":"Unreal","baseCents":32600}];
 const defaultPricing={rankTotalCents:8000,partyPercent:30,reloadDiscount:20,services:Object.fromEntries(Object.entries(catalog).filter(([id])=>id!=='fn-rank').map(([id,p])=>[id,p.base]))};
-function validatePricing(p){
+function validatePricing(p,allowLegacy=false){
  const int=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
- if(!p||!int(p.rankTotalCents,1000,100000)||!int(p.partyPercent,0,200)||!int(p.reloadDiscount,0,75)||!p.services||Object.keys(p.services).length!==5)return null;
- const services={};for(const id of Object.keys(defaultPricing.services)){if(!int(p.services[id],100,100000))return null;services[id]=p.services[id]}
+ if(!p||!int(p.rankTotalCents,1000,100000)||!int(p.partyPercent,0,200)||!int(p.reloadDiscount,0,75)||!p.services||(Object.keys(p.services).length!==6&&!(allowLegacy&&Object.keys(p.services).length===5&&!Object.hasOwn(p.services,'fn-levels'))))return null;
+ const services={};for(const id of Object.keys(defaultPricing.services)){const value=id==='fn-levels'&&allowLegacy&&!Object.hasOwn(p.services,id)?Math.max(313,Math.round(p.services['fn-quests']*499/599)):p.services[id];if(!int(value,id==='fn-levels'?313:100,100000))return null;services[id]=value}
  return {rankTotalCents:p.rankTotalCents,partyPercent:p.partyPercent,reloadDiscount:p.reloadDiscount,services};
 }
 const rankDivisor=p=>32600*0.8/p.rankTotalCents;
 const partyMultiplier=p=>1+p.partyPercent/100;
 const reloadMultiplier=p=>1-p.reloadDiscount/100;
-async function loadPricing(d){const row=checked(await d.from('store_pricing').select('settings,version').eq('id',1).single());const settings=validatePricing(row.settings);if(!settings)throw Error('Invalid stored pricing');return {settings,version:row.version}}
+async function loadPricing(d){const row=checked(await d.from('store_pricing').select('settings,version').eq('id',1).single());const settings=validatePricing(row.settings,true);if(!settings)throw Error('Invalid stored pricing');return {settings,version:row.version}}
 const questTypes=[
  {id:'daily',name:'Daily quest',base:199,max:10,target:true},
  {id:'weekly',name:'Weekly quest',base:299,max:10,target:true},
@@ -33,7 +34,7 @@ const questTypes=[
  {id:'battle-pass',name:'Battle Pass progress (10 levels)',base:499,max:10,target:false}
 ];
 function questOptions(pricing){
- return questTypes.map(({base,...q})=>{const baseCents=Math.max(1,Math.round(pricing.services['fn-quests']*base/599));return {...q,baseCents,unit_amount:Math.round(baseCents*0.8)}});
+ return questTypes.map(({base,...q})=>{const baseCents=Math.max(1,(q.id==='battle-pass'?pricing.services['fn-levels']:Math.round(pricing.services['fn-quests']*base/599)));return {...q,baseCents,unit_amount:Math.round(baseCents*0.8)}});
 }
 const questModes={'battle-royale':'Battle Royale','zero-build':'Zero Build','reload':'Reload'};
 function questItem(i,p,pricing){
@@ -52,7 +53,12 @@ function questItem(i,p,pricing){
  const unit_amount=quests.reduce((sum,q)=>sum+q.unit_amount*q.quantity,0);
  return {id:i.id,name:p.name+' · '+questModes[i.questMode],quantity:1,questMode:i.questMode,quests,unit_amount};
 }
-function pricingView(row){const p=row.settings;return {pricing:p,pricingVersion:row.version,questOptions:questOptions(p),rankPricing,rankPriceDivisor:rankDivisor(p),rankPartyMultiplier:partyMultiplier(p),rankReloadMultiplier:reloadMultiplier(p)}}
+const levelMin=2,levelMax=200,levelTargetMax=1000;
+function levelQuote(from,to,pricing){
+ if(!Number.isInteger(from)||!Number.isInteger(to)||from<1||to>levelTargetMax||to-from<levelMin||to-from>levelMax)throw Error('Invalid level range');
+ return Math.round(pricing.services['fn-levels']*0.8*(to-from)/10);
+}
+function pricingView(row){const p=row.settings;return {pricing:p,pricingVersion:row.version,questOptions:questOptions(p),levelPricing:{baseTenCents:p.services['fn-levels'],min:levelMin,max:levelMax,targetMax:levelTargetMax},rankPricing,rankPriceDivisor:rankDivisor(p),rankPartyMultiplier:partyMultiplier(p),rankReloadMultiplier:reloadMultiplier(p)}}
 function discordWebhook(){
  try{const u=new URL(env.DISCORD_ORDER_WEBHOOK_URL);if(u.origin!=='https://discord.com'||u.username||u.password||u.search||u.hash||!/^\/api\/webhooks\/\d{15,25}\/[A-Za-z0-9_-]+$/.test(u.pathname))return null;u.searchParams.set('wait','true');return u.href}catch{return null}
 }
@@ -83,7 +89,7 @@ const isAccountBoost=order=>Array.isArray(order?.items)&&order.items.some(i=>i.i
 const orderView=order=>({...order,display_status:order.payment_status==='paid'&&order.refund_status==='none'&&order.fulfillment_status==='pending'&&isAccountBoost(order)?'awaiting_access':order.fulfillment_status});
 function checked(result){if(result.error)throw new Error('Database operation failed');return result.data}
 function itemsFrom(input,pricing){
- if(!Array.isArray(input)||input.length<1||input.length>6)throw Error('Invalid cart');
+ if(!Array.isArray(input)||input.length<1||input.length>Object.keys(catalog).length)throw Error('Invalid cart');
  const seen=new Set();
  return input.map(i=>{
    if(!i||typeof i.id!=='string'||!Object.hasOwn(catalog,i.id)||seen.has(i.id)||!Number.isInteger(i.quantity)||i.quantity<1||i.quantity>10)throw Error('Invalid cart item');
@@ -91,6 +97,7 @@ function itemsFrom(input,pricing){
    const p=catalog[i.id];
    if(i.id==='fn-rank'){if(i.quantity!==1)throw Error('Invalid rank quantity');const boostMethod=i.boostMethod===undefined?'account':i.boostMethod;const rankMode=i.rankMode===undefined?'battle-royale':i.rankMode;if(!['battle-royale','reload'].includes(rankMode))throw Error('Invalid rank mode');const unit_amount=rankQuote(i.from,i.to,boostMethod,rankMode,pricing);return {id:i.id,name:p.name+' · '+(rankMode==='reload'?'Reload':'Battle Royale')+' · '+i.from+' → '+i.to+' · '+(boostMethod==='party'?'Party boost':'On-account boost'),from:i.from,to:i.to,rankMode,boostMethod,quantity:1,unit_amount};}
    if(i.id==='fn-quests')return questItem(i,p,pricing);
+   if(i.id==='fn-levels'){if(i.quantity!==1)throw Error('Invalid level quantity');const unit_amount=levelQuote(i.levelFrom,i.levelTo,pricing);return {id:i.id,name:p.name+' · '+i.levelFrom+' → '+i.levelTo,quantity:1,levelFrom:i.levelFrom,levelTo:i.levelTo,unit_amount};}
    return {id:i.id,name:p.name,quantity:i.quantity,unit_amount:Math.round(pricing.services[i.id]*0.8)};
  });
 }
@@ -312,5 +319,6 @@ export default {async fetch(req){
  return fail('Not found',404);
  }catch(e){console.error('BOOSTLAB request failed',action,e?.name);return fail('Request could not be completed. Try again later.',500)}
 }};
+
 
 
