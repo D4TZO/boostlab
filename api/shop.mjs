@@ -33,13 +33,17 @@ const questTypes=[
  {id:'victory',name:'Victory Royale',base:599,max:20,target:false},
  {id:'battle-pass',name:'Battle Pass progress (10 levels)',base:499,max:10,target:false},
  // Seasonal goals: named preset packages, not sale of the cosmetics themselves.
- ...[5,10,15,20,25,30,35,40,45,50].map((price,i)=>({id:'infinite-win-'+(i+1),name:'Infinite Royale — '+(i+1)+' consecutive wins as Infinite',ru:'Infinite Royale — '+(i+1)+' побед подряд в статусе Infinite',base:price*125,max:1,target:false,special:true,group:'infinite-wins',gameMode:'Battle Royale',detail:'The initial win to become Infinite is separate. Reward styles may require the base cosmetic.',detailRu:'Первая победа для получения статуса Infinite не считается. Для стилей может понадобиться базовый предмет.'})),
+ ...[2,4,6,8,10,12,14,16,18,20].map((price,i)=>({legacy:true,fixedPrice:true,id:'infinite-win-'+(i+1),name:'Infinite Royale — '+(i+1)+' consecutive wins as Infinite',ru:'Infinite Royale — '+(i+1)+' побед подряд в статусе Infinite',base:price*125,max:1,target:false,special:true,group:'infinite-wins',gameMode:'Battle Royale',detail:'The initial win to become Infinite is separate. Reward styles may require the base cosmetic.',detailRu:'Первая победа для получения статуса Infinite не считается. Для стилей может понадобиться базовый предмет.'})),
+ {id:'infinite-become',name:'Infinite Royale — Become Infinite (BR victories)',ru:'Infinite Royale — Получение статуса Infinite (победы)',base:250,fixedPrice:true,max:22,target:false,special:true,configKind:'count',gameMode:'Battle Royale',unitLabel:'Wins',unitLabelRu:'Победы'},
+ {id:'infinite-streak',name:'Infinite Royale — Win streak progression',ru:'Infinite Royale — Прогресс серии побед',base:250,fixedPrice:true,max:1,target:false,special:true,group:'infinite-wins',configKind:'range',maxTarget:22,gameMode:'Battle Royale',detail:'Count completed wins as Infinite, excluding the match that first grants Infinite status. Check your active streak before ordering.',detailRu:'Укажи победы в статусе Infinite, не считая первый матч для получения статуса. Проверь текущую серию в игре.'},
+ {id:'infinite-kills',name:'Infinite Royale — Eliminations while Infinite',ru:'Infinite Royale — Устранения в статусе Infinite',base:63,fixedPrice:true,max:100,target:false,special:true,configKind:'count',gameMode:'Battle Royale',unitLabel:'Eliminations',unitLabelRu:'Устранения'},
+ {id:'infinite-invaders',name:'Infinite Royale — Invader eliminations',ru:'Infinite Royale — Устранения Invader',base:94,fixedPrice:true,max:100,target:false,special:true,configKind:'count',gameMode:'Battle Royale',unitLabel:'Eliminations',unitLabelRu:'Устранения'},
  {id:'infinite-elims-40',name:'Infinite Royale — 40 Infinite eliminations (Rebloomed Night Rose)',ru:'Infinite Royale — 40 устранений (Rebloomed Night Rose)',base:2500,max:1,target:false,special:true,group:'infinite-elims',gameMode:'Battle Royale'},
  {id:'infinite-elims-100',name:'Infinite Royale — 100 Infinite eliminations (Radiant Thorns)',ru:'Infinite Royale — 100 устранений (кирка Radiant Thorns)',base:6125,max:1,target:false,special:true,group:'infinite-elims',gameMode:'Battle Royale'},
  {id:'reload-crystal-minty',name:'Crystallized Punisher (Crystal Candy Axe) — 1,250 Map Mastery points',ru:'Crystallized Punisher (Crystal Minty) — 1250 очков Map Mastery',base:3000,max:1,target:false,special:true,gameMode:'Reload',detail:'Quest completion service for the free reward; not the original Merry Mint Axe.',detailRu:'Услуга выполнения заданий для бесплатной награды, не оригинальная Merry Mint Axe.'}
 ];
 function questOptions(pricing){
- return questTypes.map(({base,...q})=>{const baseCents=Math.max(1,(q.id==='battle-pass'?pricing.services['fn-levels']:Math.round(pricing.services['fn-quests']*base/599)));return {...q,baseCents,unit_amount:Math.round(baseCents*0.8)}});
+ return questTypes.map(({base,...q})=>{const baseCents=Math.max(1,(q.fixedPrice?base:q.id==='battle-pass'?pricing.services['fn-levels']:Math.round(pricing.services['fn-quests']*base/599)));return {...q,baseCents,unit_amount:Math.round(baseCents*0.8)}});
 }
 const questModes={'battle-royale':'Battle Royale','zero-build':'Zero Build','reload':'Reload'};
 function questItem(i,p,pricing){
@@ -53,7 +57,19 @@ function questItem(i,p,pricing){
   if(q.target!==undefined&&typeof q.target!=='string')throw Error('Invalid quest name');
   const target=(q.target||'').trim();
   if(target.length>300||(option.target&&target.length<3))throw Error('Enter exact quest names');
-  return {type:option.id,name:option.name,quantity:q.quantity,target,unit_amount:option.unit_amount,...(option.gameMode?{gameMode:option.gameMode}:{})};
+  let unit_amount=option.unit_amount, extra={}, name=option.name;
+  if(option.configKind){
+   if(!['account','party'].includes(q.boostMethod))throw Error('Choose a completion method');
+   extra.boostMethod=q.boostMethod;
+   if(option.configKind==='range'){
+    if(!Number.isInteger(q.infiniteFrom)||!Number.isInteger(q.infiniteTo)||q.infiniteFrom<0||q.infiniteTo>option.maxTarget||q.infiniteTo<=q.infiniteFrom)throw Error('Invalid Infinite streak');
+    unit_amount*=q.infiniteTo-q.infiniteFrom;extra.infiniteFrom=q.infiniteFrom;extra.infiniteTo=q.infiniteTo;
+    name+=' · '+q.infiniteFrom+' → '+q.infiniteTo;
+   }
+   if(q.boostMethod==='party')unit_amount=Math.round(unit_amount*partyMultiplier(pricing));
+   name+=' · '+(q.boostMethod==='party'?'Party':'On-account');
+  }
+  return {type:option.id,name,quantity:q.quantity,target,unit_amount,...extra,...(option.gameMode?{gameMode:option.gameMode}:{})};
  });
  const unit_amount=quests.reduce((sum,q)=>sum+q.unit_amount*q.quantity,0);
  return {id:i.id,name:p.name+' · '+[...new Set(quests.map(q=>q.gameMode||questModes[i.questMode]))].join(' / '),quantity:1,questMode:i.questMode,quests,unit_amount};
@@ -91,7 +107,7 @@ async function notifyPaidOrder(d,o){
  if(!discordWebhook()){checked(await d.from('orders').update({discord_notice_status:'not_configured'}).eq('id',o.id).eq('discord_notice_status','none'));return}
  const claim=checked(await d.from('orders').update({discord_notice_status:'sending'}).eq('id',o.id).eq('discord_notice_status','none').select('id').maybeSingle());
  if(!claim)return;
- const items=o.items.map(i=>i.name+' × '+i.quantity).join('\n');
+ const items=o.items.map(i=>i.name+' × '+i.quantity+(Array.isArray(i.quests)?i.quests.map(q=>'\n  • '+q.name+' × '+q.quantity).join(''):'')).join('\n').slice(0,1400);
  const ok=await sendDiscord('🧪 BOOSTLAB — новый оплаченный ТЕСТОВЫЙ заказ\n#'+o.id.slice(0,8)+' · €'+(o.amount_cents/100).toFixed(2)+'\n'+items);
  checked(await d.from('orders').update({discord_notice_status:ok?'sent':'failed'}).eq('id',o.id).eq('discord_notice_status','sending'));
 }
@@ -106,7 +122,8 @@ const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control
 const fail=(msg,status)=>json({error:msg},status);
 const adminUser=user=>Boolean(env.ADMIN_USER_ID)&&user.id===env.ADMIN_USER_ID;
 const orderFields='id,user_id,email,items,amount_cents,currency,payment_status,fulfillment_status,created_at,details,refund_status,refund_updated_at,discord_notice_status';
-const isAccountBoost=order=>Array.isArray(order?.items)&&order.items.some(i=>i.id==='fn-rank'&&i.boostMethod==='account');
+const itemNeedsAccess=i=>(i.id==='fn-rank'&&i.boostMethod==='account')||(i.id==='fn-quests'&&i.quests?.some(q=>q.boostMethod==='account'));
+const isAccountBoost=order=>Array.isArray(order?.items)&&order.items.some(itemNeedsAccess);
 const orderView=order=>({...order,display_status:order.payment_status==='paid'&&order.refund_status==='none'&&order.fulfillment_status==='pending'&&isAccountBoost(order)?'awaiting_access':order.fulfillment_status});
 function checked(result){if(result.error)throw new Error('Database operation failed');return result.data}
 function itemsFrom(input,pricing){
@@ -320,7 +337,7 @@ export default {async fetch(req){
   const nickname=cleanText(input.nickname,2,80),contact=cleanText(input.contact,1,160),platform=cleanText(input.platform,1,30);
   const notes=typeof input.notes==='string'?input.notes.trim():null;
   if(!nickname||!contact||!['PC','PlayStation','Xbox','Switch','Other'].includes(platform)||notes===null||notes.length>500)return fail('Invalid order details',400);
-  const requiresAccount=items.some(i=>i.id==='fn-rank'&&i.boostMethod==='account');
+  const requiresAccount=items.some(itemNeedsAccess);
   let accountDetails={};
   if(requiresAccount){
    const accountIdentifier=cleanText(input.accountIdentifier,3,160);
