@@ -10,7 +10,8 @@ let levelSelection=null,levelDraft={levelFrom:1,levelTo:11};
 try{const saved=JSON.parse(localStorage.getItem('boostlab_level_selection')||'null');if(cart['fn-levels']&&saved&&Number.isInteger(saved.levelFrom)&&Number.isInteger(saved.levelTo)&&saved.levelFrom>=1&&saved.levelTo<=1000&&saved.levelTo-saved.levelFrom>=2&&saved.levelTo-saved.levelFrom<=200){levelSelection=saved;levelDraft={...saved};cart['fn-levels']=1}else delete cart['fn-levels']}catch{delete cart['fn-levels']}
 let premierSelection=null,premierDraft={premierFrom:5000,premierTo:10000};
 try{const saved=JSON.parse(localStorage.getItem('boostlab_premier_selection')||'null');if(cart['cs-premier']&&saved&&Number.isInteger(saved.premierFrom)&&Number.isInteger(saved.premierTo)&&saved.premierFrom>=1000&&saved.premierTo<=35000&&saved.premierTo-saved.premierFrom>=250){premierSelection=saved;premierDraft={...saved};cart['cs-premier']=1}else delete cart['cs-premier']}catch{delete cart['cs-premier']}
-let activeTicket=null,activeTicketAdmin=false,supportOrderId=null;
+let activeTicket=null,activeTicketAdmin=false,supportOrderId=null,tournamentDraft=null;
+document.addEventListener('boostlab-tournament',e=>{tournamentDraft=e.detail;activeTicket=null;supportOrderId=null;openShop('support')});
 let orderDraft={nickname:'',contact:'',platform:'',notes:'',accountIdentifier:'',accountProvider:''};
 let mode='cart',auth=null,session=null,admin=false,config={authReady:false,testCheckout:false,rankPricing:[]};
 const L=(en,ru)=>currentLang==='ru'?ru:en;
@@ -170,6 +171,7 @@ function renderSupport(isAdmin){
  const list=byId('ticketList'),order=byId('ticketOrder');
  const relatedOrder=supportOrderId;supportOrderId=null;
  if(relatedOrder&&byId('ticketSubject'))byId('ticketSubject').value=L('Order access coordination','Согласование доступа по заказу');
+ if(tournamentDraft&&byId('ticketSubject')){const t=tournamentDraft;byId('ticketSubject').value=('Tournament · '+t.name).slice(0,100);byId('ticketMessage').value=L('I would like to request tournament support.','Хочу заказать помощь с турниром.')+'\n'+t.name+' | EU | '+t.date+'\n'+L('Please confirm eligibility, available options and price.','Уточните допуск, доступные варианты и цену.');tournamentDraft=null;}
  api(isAdmin?'support-admin-list':'support-list').then(r=>{if(!list?.isConnected)return;list.innerHTML=r.tickets.length?r.tickets.map(t=>'<button class="ticket-row" data-ticket="'+esc(t.id)+'"><div class="support-heading"><strong>'+esc(t.subject)+'</strong>'+ticketBadge(t.status)+'</div><small>#'+esc(t.id.slice(0,8))+(isAdmin?' · '+esc(t.email):'')+' · '+esc(new Date(t.updated_at).toLocaleString())+'</small></button>').join(''):L('No tickets yet.','Пока нет обращений.')}).catch(e=>{if(list?.isConnected)list.textContent=e.message});
  if(order)api('orders').then(r=>{if(!order.isConnected)return;order.innerHTML+=[...r.orders].map(o=>'<option value="'+esc(o.id)+'">#'+esc(o.id.slice(0,8))+' · '+money(o.amount_cents)+'</option>').join('');if(relatedOrder&&[...order.options].some(o=>o.value===relatedOrder))order.value=relatedOrder}).catch(()=>{});
 }
@@ -184,7 +186,7 @@ async function renderSupportTicket(id,isAdmin){
  }catch(e){if(loading.isConnected)loading.textContent=e.message}
 }
 
-async function refreshSession(){try{const {data}=await auth.auth.getSession();session=data.session;admin=false;if(session){const r=await api('me');admin=r.admin===true}}catch{admin=false}if(dialog.open)showMode((mode==='admin'||mode==='admin-support'||mode==='admin-pricing')&&!admin?'account':mode)}
+async function refreshSession(){try{const {data}=await auth.auth.getSession();session=data.session;admin=false;if(session){const r=await api('me');admin=r.admin===true}}catch{admin=false}if(dialog.open&&session&&tournamentDraft){showMode('support');return}if(dialog.open)showMode((mode==='admin'||mode==='admin-support'||mode==='admin-pricing')&&!admin?'account':mode)}
 document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
 if(b.id==='discordTest'){b.disabled=true;try{await api('admin-discord-test','POST',{});showMessage(L('Test notification sent.','Тестовое уведомление отправлено.'))}catch(err){showMessage(err.message)}finally{b.disabled=false}return}
 if(d.accessOrder){activeTicket=null;supportOrderId=d.accessOrder;openShop('support');return}
