@@ -108,7 +108,7 @@ async function notifyPaidOrder(d,o){
  const claim=checked(await d.from('orders').update({discord_notice_status:'sending'}).eq('id',o.id).eq('discord_notice_status','none').select('id').maybeSingle());
  if(!claim)return;
  const items=o.items.map(i=>i.name+' × '+i.quantity+(Array.isArray(i.quests)?i.quests.map(q=>'\n  • '+q.name+' × '+q.quantity).join(''):'')).join('\n').slice(0,1400);
- const ok=await sendDiscord('🧪 BOOSTLAB — новый оплаченный ТЕСТОВЫЙ заказ\n#'+o.id.slice(0,8)+' · €'+(o.amount_cents/100).toFixed(2)+'\n'+items);
+ const ok=await sendDiscord((o.stripe_livemode?'💳 BOOSTLAB — новый оплаченный РЕАЛЬНЫЙ заказ':'🧪 BOOSTLAB — новый оплаченный ТЕСТОВЫЙ заказ')+'\n#'+o.id.slice(0,8)+' · €'+(o.amount_cents/100).toFixed(2)+'\n'+items);
  checked(await d.from('orders').update({discord_notice_status:ok?'sent':'failed'}).eq('id',o.id).eq('discord_notice_status','sending'));
 }
 
@@ -117,11 +117,14 @@ const env=process.env;
 const authReady=()=>Boolean(env.SUPABASE_URL&&env.SUPABASE_PUBLIC_KEY&&env.SUPABASE_SERVICE_ROLE_KEY);
 const testCheckout=()=>authReady()&&env.ENABLE_TEST_CHECKOUT==='true'&&/^(?:rk|sk)_test_/.test(env.STRIPE_SECRET_KEY||'')&&Boolean(env.STRIPE_WEBHOOK_SECRET)&&Boolean(env.SITE_URL);
 const db=()=>createClient(env.SUPABASE_URL,env.SUPABASE_SERVICE_ROLE_KEY,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});
-const stripe=()=>new Stripe(env.STRIPE_SECRET_KEY);
+const liveConfigured=()=>authReady()&&/^rk_live_/.test(env.STRIPE_LIVE_SECRET_KEY||'')&&/^whsec_/.test(env.STRIPE_LIVE_WEBHOOK_SECRET||'')&&Boolean(env.SITE_URL);
+const liveCheckout=()=>env.ENABLE_LIVE_CHECKOUT==='true'&&liveConfigured();
+const checkoutMode=()=>env.ENABLE_LIVE_CHECKOUT==='true'?(liveCheckout()?'live':'disabled'):(testCheckout()?'test':'disabled');
+const stripe=(live=false)=>new Stripe(live?env.STRIPE_LIVE_SECRET_KEY:env.STRIPE_SECRET_KEY);
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const fail=(msg,status)=>json({error:msg},status);
 const adminUser=user=>Boolean(env.ADMIN_USER_ID)&&user.id===env.ADMIN_USER_ID;
-const orderFields='id,user_id,email,items,amount_cents,currency,payment_status,fulfillment_status,created_at,details,refund_status,refund_updated_at,discord_notice_status';
+const orderFields='id,user_id,email,items,amount_cents,currency,payment_status,fulfillment_status,created_at,details,refund_status,refund_updated_at,discord_notice_status,stripe_livemode';
 const itemNeedsAccess=i=>(i.id==='fn-rank'&&i.boostMethod==='account')||(i.id==='fn-quests'&&i.quests?.some(q=>q.boostMethod==='account'));
 const isAccountBoost=order=>Array.isArray(order?.items)&&order.items.some(itemNeedsAccess);
 const orderView=order=>({...order,display_status:order.payment_status==='paid'&&order.refund_status==='none'&&order.fulfillment_status==='pending'&&isAccountBoost(order)?'awaiting_access':order.fulfillment_status});
@@ -204,7 +207,7 @@ async function supportAction(req,action,d,user){
 }
 
 const refundStates=['pending','succeeded','failed','canceled','requires_action'];
-const refundFields='id,stripe_session_id,amount_cents,currency,payment_status,refund_status,stripe_refund_id,stripe_refund_payment_intent_id';
+const refundFields='id,stripe_session_id,amount_cents,currency,payment_status,refund_status,stripe_refund_id,stripe_refund_payment_intent_id,stripe_livemode';
 const stripeId=v=>typeof v==='string'?v:v?.id;
 function validRefund(r,o,pi){return r&&typeof r.id==='string'&&stripeId(r.payment_intent)===pi&&r.amount===o.amount_cents&&r.currency===o.currency&&refundStates.includes(r.status)}
 async function storeRefund(d,o,r,pi){
@@ -217,16 +220,18 @@ async function storeRefund(d,o,r,pi){
 }
 async function refundAction(req,d,user,action){
  if(!adminUser(user))return fail('Forbidden',403);
- if(!testCheckout())return fail('Test refunds are disabled',503);
  let p;try{p=await req.json()}catch{return fail('Invalid request',400)}
  if(!p||!validUuid(p.id)||(action==='admin-refund'&&p.confirm!==true))return fail('Confirm the order refund',400);
  const o=checked(await d.from('orders').select(refundFields).eq('id',p.id).eq('payment_status','paid').maybeSingle());
- if(!o||!o.stripe_session_id)return fail('Only paid Stripe test orders can be refunded',409);
- const payment=stripe();
+ if(!o||!o.stripe_session_id)return fail('Only paid Stripe orders can be refunded',409);
+ const live=o.stripe_livemode===true;
+ if(live?!liveConfigured():!testCheckout())return fail('Refund integration is not configured for this order mode',503);
+ if(action==='admin-refund'&&live&&p.confirmMode!=='live')return fail('Confirm a REAL money refund explicitly',400);
+ const payment=stripe(live);
  try{
   const session=await payment.checkout.sessions.retrieve(o.stripe_session_id);
   const pi=stripeId(session.payment_intent);
-  if(session.livemode!==false||session.mode!=='payment'||session.payment_status!=='paid'||session.metadata?.order_id!==o.id||session.amount_total!==o.amount_cents||session.currency!==o.currency||!pi)return fail('Stripe payment does not match this order',409);
+  if(session.livemode!==live||session.mode!=='payment'||session.payment_status!=='paid'||session.metadata?.order_id!==o.id||session.amount_total!==o.amount_cents||session.currency!==o.currency||!pi)return fail('Stripe payment does not match this order',409);
   if(o.stripe_refund_id){const r=await payment.refunds.retrieve(o.stripe_refund_id);await storeRefund(d,o,r,pi);return json({refundStatus:r.status});}
   const refunds=await payment.refunds.list({payment_intent:pi,limit:100});
   if(refunds.has_more)return fail('Check existing refunds in Stripe Dashboard',409);
@@ -242,7 +247,7 @@ async function refundAction(req,d,user,action){
   const r=await payment.refunds.create({payment_intent:pi,amount:o.amount_cents,metadata:{order_id:o.id}}, {idempotencyKey:'boostlab-full-refund-'+o.id});
   await storeRefund(d,o,r,pi);return json({refundStatus:r.status});
  }catch(e){
-  if(e?.statusCode===403||e?.type==='StripePermissionError')return fail('Stripe test key needs refund read/write and Checkout Session read permissions. Review the restricted key in Stripe.',503);
+  if(e?.statusCode===403||e?.type==='StripePermissionError')return fail('Stripe key needs refund read/write and Checkout Session read permissions. Review the restricted key in Stripe.',503);
   console.error('BOOSTLAB refund check failed',e?.type||e?.name);
   return fail('Refund status could not be verified. Check in Stripe Dashboard before retrying.',502);
  }
@@ -250,7 +255,7 @@ async function refundAction(req,d,user,action){
 async function refundWebhook(payment,event){
  const r=event.data.object,oid=r.metadata?.order_id;
  if(!validUuid(oid))return json({received:true});
- const d=db(),o=checked(await d.from('orders').select(refundFields).eq('id',oid).eq('payment_status','paid').maybeSingle());
+ const d=db(),o=checked(await d.from('orders').select(refundFields).eq('id',oid).eq('stripe_livemode',event.livemode).eq('payment_status','paid').maybeSingle());
  if(!o||!o.stripe_refund_payment_intent_id||stripeId(r.payment_intent)!==o.stripe_refund_payment_intent_id||r.amount!==o.amount_cents||r.currency!==o.currency)return json({received:true});
  // Retrieve current Stripe state rather than relying on webhook delivery order.
  const current=await payment.refunds.retrieve(r.id);
@@ -258,24 +263,24 @@ async function refundWebhook(payment,event){
  if(o.stripe_refund_id&&o.stripe_refund_id!==current.id)return fail('Refund mismatch',409);
  await storeRefund(d,o,current,o.stripe_refund_payment_intent_id);return json({received:true});
 }
-async function webhook(req){
- if(!testCheckout())return fail('Test payments are disabled',503);
+async function webhook(req,live=false){
+ if(live?!liveConfigured():!testCheckout())return fail('Webhook integration is not configured',503);
  const signature=req.headers.get('stripe-signature');if(!signature)return fail('Missing signature',400);
- const payment=stripe();let event;
- try{event=payment.webhooks.constructEvent(await req.text(),signature,env.STRIPE_WEBHOOK_SECRET)}catch{return fail('Invalid signature',400)}
- if(event.livemode!==false)return fail('Live events are disabled',400);
+ const payment=stripe(live);let event;
+ try{event=payment.webhooks.constructEvent(await req.text(),signature,live?env.STRIPE_LIVE_WEBHOOK_SECRET:env.STRIPE_WEBHOOK_SECRET)}catch{return fail('Invalid signature',400)}
+ if(event.livemode!==live)return fail('Stripe event mode mismatch',400);
  if(['refund.created','refund.updated','refund.failed'].includes(event.type))return await refundWebhook(payment,event);
  if(!['checkout.session.completed','checkout.session.async_payment_succeeded','checkout.session.expired','checkout.session.async_payment_failed'].includes(event.type))return json({received:true});
  const s=event.data.object,oid=s.metadata?.order_id;
- if(!oid||s.mode!=='payment')return fail('Unknown checkout',400);
+ if(!validUuid(oid)||s.livemode!==live||s.mode!=='payment')return fail('Unknown checkout',400);
  const d=db();
- const o=checked(await d.from('orders').select('id,stripe_session_id,amount_cents,currency,payment_status,items,discord_notice_status').eq('id',oid).maybeSingle());
+ const o=checked(await d.from('orders').select('id,stripe_session_id,amount_cents,currency,payment_status,items,discord_notice_status,stripe_livemode').eq('id',oid).eq('stripe_livemode',live).maybeSingle());
  if(!o||o.stripe_session_id!==s.id||o.amount_cents!==s.amount_total||o.currency!==s.currency)return fail('Order mismatch',409);
  if(s.payment_status==='paid'&&['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type)){
-   const paid=checked(await d.from('orders').update({payment_status:'paid',paid_at:new Date().toISOString()}).eq('id',oid).in('payment_status',['pending','expired','failed']).select('id,items,amount_cents').maybeSingle());
+   const paid=checked(await d.from('orders').update({payment_status:'paid',paid_at:new Date().toISOString()}).eq('id',oid).eq('stripe_livemode',live).in('payment_status',['pending','expired','failed']).select('id,items,amount_cents,stripe_livemode').maybeSingle());
    if(paid){try{await notifyPaidOrder(d,paid)}catch{console.error('BOOSTLAB Discord notification state error')}}
  }else if(['checkout.session.expired','checkout.session.async_payment_failed'].includes(event.type)){
-   checked(await d.from('orders').update({payment_status:event.type==='checkout.session.expired'?'expired':'failed'}).eq('id',oid).eq('payment_status','pending'));
+   checked(await d.from('orders').update({payment_status:event.type==='checkout.session.expired'?'expired':'failed'}).eq('id',oid).eq('stripe_livemode',live).eq('payment_status','pending'));
  }
  return json({received:true});
 }
@@ -283,9 +288,9 @@ export default {async fetch(req){
  const action=new URL(req.url).searchParams.get('action')||'config';
  try{
  if(action==='config'&&req.method==='GET'){
-  const ready=authReady();const row=ready?await loadPricing(db()):{settings:defaultPricing,version:1};return json({authReady:ready,testCheckout:Boolean(testCheckout()),...pricingView(row),supportLinks:supportLinks(),...(ready?{url:env.SUPABASE_URL,publicKey:env.SUPABASE_PUBLIC_KEY}:{})});
+  const ready=authReady();const row=ready?await loadPricing(db()):{settings:defaultPricing,version:1};return json({authReady:ready,testCheckout:Boolean(testCheckout()),liveCheckout:Boolean(liveCheckout()),liveConfigured:Boolean(liveConfigured()),checkoutMode:checkoutMode(),...pricingView(row),supportLinks:supportLinks(),...(ready?{url:env.SUPABASE_URL,publicKey:env.SUPABASE_PUBLIC_KEY}:{})});
  }
- if(action==='webhook'&&req.method==='POST')return await webhook(req);
+ if(['webhook','webhook-live'].includes(action)&&req.method==='POST')return await webhook(req,action==='webhook-live');
  if(!authReady())return fail('Account backend is not configured',503);
  const token=req.headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1];if(!token)return fail('Sign in required',401);
  const d=db();const {data,error}=await d.auth.getUser(token);if(error||!data?.user)return fail('Invalid session',401);
@@ -328,10 +333,12 @@ export default {async fetch(req){
   return json({ok:true});
  }
  if(action==='checkout'&&req.method==='POST'){
-  if(!testCheckout())return fail('Test checkout is disabled',503);
+  const selectedMode=checkoutMode(),live=selectedMode==='live';
+  if(selectedMode==='disabled')return fail('Checkout is disabled',503);
   if(!user.email||!user.email_confirmed_at)return fail('Confirm your email first',403);
   const pricingRow=await loadPricing(d);
   let items,p;try{p=await req.json();items=itemsFrom(p.items,pricingRow.settings)}catch{return fail('Invalid cart',400)}
+  if((live&&p.paymentMode!=='live')||(p.paymentMode!==undefined&&p.paymentMode!==selectedMode))return fail('Payment mode changed. Reload the page before checking out.',409);
   const input=p.details;
   if(!input||typeof input!=='object'||Array.isArray(input))return fail('Enter order details',400);
   const nickname=cleanText(input.nickname,2,80),contact=cleanText(input.contact,1,160),platform=cleanText(input.platform,1,30);
@@ -349,9 +356,10 @@ export default {async fetch(req){
   const amount=items.reduce((sum,i)=>sum+i.unit_amount*i.quantity,0),id=randomUUID(),origin=new URL(env.SITE_URL).origin;
   if(amount<50)return fail('Minimum checkout total is €0.50',400);
   if((pricingRow.version>1||p.quotedTotal!==undefined)&&p.quotedTotal!==amount)return json({error:'Prices changed. Review your cart and try again.',...pricingView(pricingRow)},409);
-  checked(await d.from('orders').insert({id,user_id:user.id,email:user.email,items,details,amount_cents:amount,currency:'eur'}));
-  const s=await stripe().checkout.sessions.create({mode:'payment',customer_email:user.email,client_reference_id:user.id,metadata:{order_id:id},line_items:items.map(i=>({quantity:i.quantity,price_data:{currency:'eur',unit_amount:i.unit_amount,product_data:{name:i.name+' (test package)'}}})),success_url:origin+'/?checkout=success',cancel_url:origin+'/?checkout=cancel'}, {idempotencyKey:id});
-  checked(await d.from('orders').update({stripe_session_id:s.id}).eq('id',id));
+  checked(await d.from('orders').insert({id,user_id:user.id,email:user.email,items,details,amount_cents:amount,currency:'eur',stripe_livemode:live}));
+  const s=await stripe(live).checkout.sessions.create({mode:'payment',customer_email:user.email,client_reference_id:user.id,metadata:{order_id:id},line_items:items.map(i=>({quantity:i.quantity,price_data:{currency:'eur',unit_amount:i.unit_amount,product_data:{name:i.name+(live?'':' (test package)')}}})),success_url:origin+'/?checkout=success',cancel_url:origin+'/?checkout=cancel'}, {idempotencyKey:id});
+  if(s.livemode!==live||typeof s.id!=='string'||!s.id.startsWith(live?'cs_live_':'cs_test_'))return fail('Stripe checkout mode mismatch',502);
+  checked(await d.from('orders').update({stripe_session_id:s.id}).eq('id',id).eq('stripe_livemode',live));
   if(!s.url)return fail('Could not start checkout',502);
   return json({url:s.url});
  }
