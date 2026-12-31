@@ -58,3 +58,6 @@ revoke all on public.store_pricing from public, anon, authenticated, service_rol
 grant select,insert,update on public.store_pricing to service_role;
 insert into public.store_pricing(id,settings) values (1,'{"rankTotalCents":8000,"partyPercent":30,"reloadDiscount":20,"services":{"fn-quests":599,"fn-coaching":1499,"cs-premier":1299,"cs-coaching":1499,"cs-missions":699}}'::jsonb) on conflict(id) do nothing;
 alter table public.orders add column if not exists discord_notice_status text not null default 'none' check(discord_notice_status in ('none','sending','sent','failed','not_configured'));
+
+-- Payment environments must remain distinct. All older orders were sandbox orders.
+alter table public.orders add column if not exists stripe_livemode boolean not null default false;
