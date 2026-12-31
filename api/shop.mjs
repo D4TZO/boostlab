@@ -267,7 +267,7 @@ async function webhook(req,live=false){
  if(live?!liveConfigured():!testCheckout())return fail('Webhook integration is not configured',503);
  const signature=req.headers.get('stripe-signature');if(!signature)return fail('Missing signature',400);
  const payment=stripe(live);let event;
- try{event=payment.webhooks.constructEvent(await req.text(),signature,live?env.STRIPE_LIVE_WEBHOOK_SECRET:env.STRIPE_WEBHOOK_SECRET)}catch{return fail('Invalid signature',400)}
+ try{event=await payment.webhooks.constructEventAsync(await req.text(),signature,live?env.STRIPE_LIVE_WEBHOOK_SECRET:env.STRIPE_WEBHOOK_SECRET,undefined,Stripe.createSubtleCryptoProvider())}catch{return fail('Invalid signature',400)}
  if(event.livemode!==live)return fail('Stripe event mode mismatch',400);
  if(['refund.created','refund.updated','refund.failed'].includes(event.type))return await refundWebhook(payment,event);
  if(!['checkout.session.completed','checkout.session.async_payment_succeeded','checkout.session.expired','checkout.session.async_payment_failed'].includes(event.type))return json({received:true});
